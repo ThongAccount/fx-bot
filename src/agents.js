@@ -1,8 +1,16 @@
+import { join } from 'node:path'
 import { createFxAgent } from 'libfx'
-import { BOTS, GROUPS } from './bots.js'
+import { loadTeam } from './config.js'
+import { openData } from './data.js'
 import { openDurability } from './durability.js'
-import { dataDir } from './store.js'
+import { prepareFxHome } from './home.js'
 import { makeTools } from './tools.js'
+
+// Home first: it sets FX_SESSIONS_DIR, so libfx `local()` below uses
+// <FX_HOME>/sessions instead of its own temporary folder.
+const { home } = prepareFxHome()
+
+const team = await loadTeam()
 
 // Model, endpoint and key come from the environment so the same build points
 // at DeepSeek, a router, or a local server.
@@ -24,13 +32,23 @@ const credentials = async () => ({ apiKey: process.env.OPENAI_API_KEY?.trim() ??
 
 // One store for both agents, so they share the same session folder.
 const durability = openDurability()
-const tools = makeTools({ dir: dataDir(), groups: GROUPS })
+
+// All app data in one SQLite file under FX_HOME, never in the repo.
+export const data = openData({
+  file: join(home, 'bot', 'bot.db'),
+  bots: Object.keys(team.bots),
+  groups: team.groups,
+})
+
+export const groups = team.groups
+
+const tools = makeTools({ data, groups })
 
 function createBotAgent(name) {
   return createFxAgent({
     name,
     model,
-    instructions: BOTS[name].instructions,
+    instructions: team.bots[name],
     tools,
     durability,
     provider,
@@ -39,7 +57,11 @@ function createBotAgent(name) {
 }
 
 // Created once per process. `agent.session(id)` then reopens a stored session.
-export const agents = Object.fromEntries(Object.keys(BOTS).map((name) => [name, createBotAgent(name)]))
+export const agents = Object.fromEntries(Object.keys(team.bots).map((name) => [name, createBotAgent(name)]))
+
+export function botNames() {
+  return Object.keys(team.bots)
+}
 
 export async function closeAgents() {
   await Promise.all(Object.values(agents).map((agent) => agent.close()))

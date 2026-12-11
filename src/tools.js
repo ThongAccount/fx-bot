@@ -1,4 +1,4 @@
-import { appendGroupMessage, readGroupMessages, assertName } from './store.js'
+import { assertName } from './names.js'
 
 const MAX_MESSAGE_CHARS = 4000
 // libfx rejects a tool result over 64 KiB, so stay under it.
@@ -17,11 +17,11 @@ function callerName(context) {
 }
 
 /**
- * The two tools both bots share. `dir` is the data folder, `groups` the known
+ * The two tools both bots share. `data` is the data module, `groups` the known
  * groups; a fake `{ sessionId, executionId, signal, context }` is enough to
  * call `execute()` in a test.
  */
-export function makeTools({ dir, groups }) {
+export function makeTools({ data, groups }) {
   const known = new Set(groups)
 
   function checkGroup(value) {
@@ -56,7 +56,7 @@ export function makeTools({ dir, groups }) {
         }
         const text = message.slice(0, MAX_MESSAGE_CHARS)
         const from = callerName(context)
-        await appendGroupMessage(dir, group, { from, text })
+        data.appendMessage(group, from, text)
         return { ok: true, group, from, chars: text.length }
       },
     },
@@ -78,7 +78,11 @@ export function makeTools({ dir, groups }) {
         const group = checkGroup(input?.group)
         const asked = Number.isInteger(input?.limit) ? input.limit : 10
         const limit = Math.min(Math.max(asked, 1), 50)
-        const messages = await readGroupMessages(dir, group, limit)
+        const messages = data.recentMessages(group, limit).map((row) => ({
+          from: row.author,
+          text: row.text,
+          at: row.created_at,
+        }))
         return clip(JSON.stringify({ group, count: messages.length, messages }))
       },
     },
