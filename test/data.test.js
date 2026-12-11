@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { openData } from '../src/data.js'
+import { seedTeam } from '../src/seed.js'
 
 async function tempFile(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-data-'))
@@ -15,7 +16,7 @@ async function tempFile(t) {
 test('the session index keeps one id per group+bot, on disk', async (t) => {
   const file = await tempFile(t)
 
-  const first = openData({ file, bots: ['chief', 'coder'], groups: ['main', 'side'] })
+  const first = openData({ file })
   assert.equal(first.getSessionId('main', 'chief'), null)
 
   first.setSessionId('main', 'chief', 'wrun_test0000000001')
@@ -37,8 +38,12 @@ test('the session index keeps one id per group+bot, on disk', async (t) => {
 
 test('the message log keeps order and a limit per group', async (t) => {
   const file = await tempFile(t)
-  const data = openData({ file, bots: ['chief'], groups: ['main', 'side'] })
+  const data = openData({ file })
   t.after(() => data.close())
+
+  data.createBot({ name: 'chief', instructions: 'plan' })
+  data.createGroup({ name: 'main', adminBot: 'chief' })
+  data.createGroup({ name: 'side', adminBot: 'chief' })
 
   data.appendMessage('side', 'chief', 'first')
   data.appendMessage('side', 'coder', 'second')
@@ -56,7 +61,82 @@ test('the message log keeps order and a limit per group', async (t) => {
   assert.equal(data.recentMessages('side', 10).length, 3)
   assert.equal(data.recentMessages('nope', 10).length, 0)
 
-  assert.deepEqual(data.listGroups(), ['main', 'side'])
+  assert.deepEqual(data.listGroups().map((row) => row.name), ['main', 'side'])
   assert.throws(() => data.appendMessage('side', 'chief', '  '), /non-empty/)
   assert.throws(() => data.getSessionId('bad group', 'chief'), /group must be/)
+})
+
+test('bots, groups and members live in SQL', async (t) => {
+  const file = await tempFile(t)
+  const data = openData({ file })
+  t.after(() => data.close())
+
+  const chief = data.createBot({ name: 'chief', instructions: 'plan', model: 'small-model' })
+  assert.equal(chief.model, 'small-model')
+  const coder = data.createBot({ name: 'coder', instructions: 'build' })
+  assert.equal(coder.model, null, 'no model means FX_MODEL')
+
+  assert.throws(() => data.createBot({ name: 'chief', instructions: 'again' }), /already exists/)
+  assert.throws(() => data.createBot({ name: 'Bad Name', instructions: 'x' }), /letters/)
+
+  const main = data.createGroup({ name: 'main', adminBot: 'chief', replyMode: 'admin' })
+  assert.equal(main.adminBot, 'chief')
+  assert.equal(main.replyMode, 'admin')
+  assert.deepEqual(data.listMembers('main').map((row) => row.bot), ['chief'])
+
+  assert.equal(data.addMember('main', 'coder'), true)
+  assert.equal(data.addMember('main', 'coder'), false, 'a second join changes nothing')
+  assert.deepEqual(data.listMembers('main').map((row) => row.bot), ['chief', 'coder'])
+  assert.deepEqual(data.groupsForBot('coder'), ['main'])
+
+  data.setGroupReplyMode('main', 'all')
+  assert.equal(data.getGroup('main').replyMode, 'all')
+  data.setGroupAdmin('main', 'coder')
+  assert.equal(data.getGroup('main').adminBot, 'coder')
+  assert.throws(() => data.removeMember('main', 'coder'), /cannot remove the admin/)
+  assert.equal(data.removeMember('main', 'chief'), true)
+
+  assert.throws(() => data.createGroup({ name: 'nope', adminBot: 'nobody' }), /no such bot/)
+  assert.throws(() => data.setGroupReplyMode('main', 'some'), /reply_mode/)
+  assert.equal(data.updateBot('coder', { model: 'big-model' }).model, 'big-model')
+  assert.equal(data.updateBot('coder', { model: null }).model, null)
+})
+
+test('the seed runs once only', async (t) => {
+  const file = await tempFile(t)
+  const data = openData({ file })
+  t.after(() => data.close())
+
+  assert.equal(seedTeam(data), true)
+  assert.deepEqual(data.listBots().map((row) => row.name), ['chief', 'coder'])
+  assert.equal(data.listBots().every((row) => row.model === null), true)
+  assert.equal(data.getGroup('main').adminBot, 'chief')
+  assert.deepEqual(data.listMembers('main').map((row) => row.bot), ['chief', 'coder'])
+
+  assert.equal(seedTeam(data), false, 'a second seed writes nothing')
+  assert.equal(data.listBots().length, 2)
+  assert.equal(data.listGroups().length, 1)
+})
+
+test('a private note stays private, a shared note follows the group', async (t) => {
+  const file = await tempFile(t)
+  const data = openData({ file })
+  t.after(() => data.close())
+
+  data.createBot({ name: 'chief', instructions: 'plan' })
+  data.createBot({ name: 'coder', instructions: 'build' })
+  data.createGroup({ name: 'main', adminBot: 'chief' })
+  data.addMember('main', 'coder')
+
+  const secret = data.addMemory({ bot: 'chief', text: 'the key is under the mat' })
+  assert.equal(secret.group, null)
+  assert.equal(data.searchMemories({ bot: 'coder', group: 'main', query: 'key' }).length, 0)
+  assert.equal(data.searchMemories({ bot: 'chief', group: 'main', query: 'key' }).length, 1)
+
+  data.addMemory({ bot: 'chief', group: 'main', text: 'deadline is Friday' })
+  assert.equal(data.searchMemories({ bot: 'coder', group: 'main', query: 'Friday' }).length, 1)
+  assert.equal(data.searchMemories({ bot: 'coder', group: 'main', query: 'nothing' }).length, 0)
+  // The bot wrote the shared note, so it sees it with no group at all.
+  assert.equal(data.searchMemories({ bot: 'chief', group: null, query: 'Friday' }).length, 1)
+  assert.throws(() => data.addMemory({ bot: 'chief', text: '   ' }), /non-empty/)
 })
