@@ -55,6 +55,7 @@ Everything the app writes lives under `FX_HOME`, outside the repo:
 | --- | --- |
 | `<FX_HOME>/sessions/` | libfx session files, through `local()` |
 | `<FX_HOME>/bot/bot.db` | SQLite database with the bots, groups, session index and message log |
+| `<FX_HOME>/bot/workspace/` | The files the bots read and write, unless `FX_WORK_DIR` says otherwise |
 
 Database schema, four small tables:
 
@@ -81,6 +82,7 @@ Copy `.env.example` to `.env` and fill it in, or set the variables in your shell
 | `OPENAI_API_KEY` | yes | Key for that server. |
 | `FX_HOME` | no | Home folder in place of `~/.fx`. Must be absolute. |
 | `FX_SESSIONS_DIR` | no | Where libfx `local()` keeps sessions. Default `<FX_HOME>/sessions`. |
+| `FX_WORK_DIR` | no | The one folder the file tools may touch. Must be absolute. Default `<FX_HOME>/bot/workspace`. |
 | `FX_CONTEXT_WINDOW` | no | Context window libfx assumes for `FX_MODEL`. Default `64000`. |
 
 The app does not read `.env` by itself (no extra dependency). Set the variables
@@ -131,6 +133,42 @@ error about JSPI or about no available backend, run the app with that flag:
 node --experimental-wasm-jspi src/index.js
 ```
 
+## Tools and safety
+
+Both bots get the same six tools from `src/tools.js`:
+
+| Tool | `idempotent` | What it does |
+| --- | --- | --- |
+| `post_to_group` | `false` | Write a short message into a group log. |
+| `read_group_history` | `true` | Read the last messages of a group log. |
+| `list_files` | `true` | List files under the workspace, depth 1 to 3, at most 200 entries. |
+| `read_file` | `true` | Read one UTF-8 text file, cut at 64 KiB with a note. |
+| `write_file` | `false` | Create or replace one file, parent folders included, at most 256 KiB. |
+| `fetch_url` | `true` | GET one public http or https page, cut at 64 KiB, tags stripped. |
+
+The workspace is `FX_WORK_DIR`, or `<FX_HOME>/bot/workspace` when that is
+unset. It is created at startup. The file tools work nowhere else:
+
+- An absolute path is refused.
+- A path with `..` is refused.
+- A path that resolves outside the workspace is refused.
+- A path that leads outside through a symlink is refused. A link inside the
+  workspace shows up as `link` in `list_files` and is not followed.
+- A refused call returns `{"ok":false,"error":"..."}` to the model. It does
+  not throw, so the turn goes on.
+
+`fetch_url` sends GET only, waits 10 s, and reads at most 64 KiB. It refuses
+`localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+`169.254.0.0/16`, `::1`, `fe80::/10` and any other loopback or link-local
+address. It checks each redirect hop again, so a public URL cannot bounce to a
+private one. It keeps no cookies and sends no headers from the model.
+
+`write_file` returns who wrote what, for example
+`{"ok":true,"path":"notes.md","by":"coder","message":"coder wrote notes.md"}`.
+
+There is no shell, no command runner and no package install. Add one only as a
+separate, narrow tool.
+
 ## REPL commands
 
 | Command | What it does |
@@ -161,6 +199,16 @@ opaque bytes, not readable messages. Prompts are stored with the author
    — the same session id is reused and the bot remembers the earlier turn. The
    `<FX_HOME>/sessions` folder holds the conversation; `<FX_HOME>/bot/bot.db`
    holds the id.
+6. `:post main coder List the workspace files.` — coder calls `list_files`
+   and names what is there. An empty workspace lists nothing.
+7. `:post main coder Write a file notes.md with one line: hello.` — coder
+   calls `write_file`, and the result says `coder wrote notes.md`. The file is
+   in `<FX_HOME>/bot/workspace/notes.md`.
+8. `:post main coder Read notes.md.` — coder calls `read_file` and shows the
+   line. Ask for `../../.bashrc` and it refuses, with `ok:false`.
+9. `:post main chief Fetch example.com and summarise it.` — chief calls
+   `fetch_url` and gives plain text. A `localhost` or `10.` address is
+   refused.
 
 ## What we found
 
@@ -209,8 +257,9 @@ What to look for:
 
 - `stream=true` in the `request` line. `false` means the endpoint will not stream
   token by token.
-- `tools=2` and the two tool names in the `body` line. No tools there means the
-  request lost the `tools` field on the way.
+- `tools=6` and the six tool names in the `body` line. No tools there means the
+  request lost the `tools` field on the way. Some routers cut a long tool list;
+  if the list is shorter than six, that is the cause.
 - `tool_start` before `tool_end`, with the same name.
 - `parsed=true` in every `tool args` line. `false` means the router or the model
   sent arguments that are not valid JSON.
@@ -224,9 +273,11 @@ npm test
 ```
 
 The tests call no model and use no package beyond Node. They check `FX_HOME`
-resolution (default, env value, the three refused values), the SQLite session
-index across a reopen, the message log, both tools with a fake context, and that
-the debug logger writes nothing when `FX_DEBUG` is unset.
+and `FX_WORK_DIR` resolution (default, env value, the refused values), the
+SQLite session index across a reopen, the message log, all six tools with a
+fake context, every path refusal (absolute, `..`, outside, symlink), the file
+size limits, the web host guard before and after a redirect, and that the
+debug logger writes nothing when `FX_DEBUG` is unset.
 
 ## Layout
 
@@ -238,7 +289,9 @@ src/config.js      loads bots and groups from the repo
 src/home.js        resolves FX_HOME and sets FX_SESSIONS_DIR
 src/data.js        SQLite: bots, groups, session index, message log
 src/durability.js  the one function to swap for a Postgres Workflow World
-src/tools.js       post_to_group and read_group_history
+src/workdir.js     FX_WORK_DIR and the path guard for every file tool
+src/web.js         the host guard, HTML to text, and the capped GET
+src/tools.js       the six tools both bots share
 src/debug.js       FX_DEBUG=1 output: request, events, raw tool arguments
 src/agents.js      the two module-scope agents
 src/index.js       the stdin REPL
