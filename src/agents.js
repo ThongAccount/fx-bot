@@ -1,10 +1,11 @@
 import { join } from 'node:path'
 import { createFxAgent } from 'libfx'
-import { loadTeam } from './config.js'
 import { createDebugFetch, isDebug } from './debug.js'
 import { openData } from './data.js'
 import { openDurability } from './durability.js'
 import { prepareFxHome } from './home.js'
+import { seedTeam } from './seed.js'
+import { resolvedModel } from './team.js'
 import { makeTools } from './tools.js'
 import { prepareWorkDir } from './workdir.js'
 
@@ -15,22 +16,22 @@ const { home } = prepareFxHome()
 // The one folder the file tools may touch. Created before the agents exist.
 export const workDir = prepareWorkDir({ fxHome: home })
 
-const team = await loadTeam()
+export const data = openData({ file: join(home, 'bot', 'bot.db') })
+
+// First run only: bots and groups start as rows in SQL, not as repo files.
+seedTeam(data)
 
 // Model, endpoint and key come from the environment so the same build points
 // at DeepSeek, a router, or a local server.
-const model = process.env.FX_MODEL?.trim() || 'deepseek-chat'
 const baseUrl = process.env.OPENAI_BASE_URL?.trim() || 'https://api.deepseek.com/v1'
 const contextWindow = Number.parseInt(process.env.FX_CONTEXT_WINDOW ?? '64000', 10) || 64000
 
-// An OpenAI-compatible server is a "custom provider" in libfx 0.0.20.
-// It needs a name, a base URL, and a model entry so libfx knows the limits.
+// An OpenAI-compatible server is a "custom provider" in libfx 0.0.20. The
+// defaults apply to every model id, so a bot's own model needs no rebuild.
 const provider = {
   name: 'deepseek',
   baseUrl,
-  models: {
-    [model]: { contextWindow, supportsToolUse: true },
-  },
+  modelDefaults: { contextWindow, supportsToolUse: true },
 }
 
 const credentials = async () => ({ apiKey: process.env.OPENAI_API_KEY?.trim() ?? '' })
@@ -38,22 +39,13 @@ const credentials = async () => ({ apiKey: process.env.OPENAI_API_KEY?.trim() ??
 // One store for both agents, so they share the same session folder.
 const durability = openDurability()
 
-// All app data in one SQLite file under FX_HOME, never in the repo.
-export const data = openData({
-  file: join(home, 'bot', 'bot.db'),
-  bots: Object.keys(team.bots),
-  groups: team.groups,
-})
+const tools = makeTools({ data, workDir })
 
-export const groups = team.groups
-
-const tools = makeTools({ data, groups, workDir })
-
-function createBotAgent(name) {
+function createBotAgent(bot) {
   const options = {
-    name,
-    model,
-    instructions: team.bots[name],
+    name: bot.name,
+    model: resolvedModel(bot),
+    instructions: bot.instructions,
     tools,
     durability,
     provider,
@@ -64,11 +56,23 @@ function createBotAgent(name) {
   return createFxAgent(options)
 }
 
-// Created once per process. `agent.session(id)` then reopens a stored session.
-export const agents = Object.fromEntries(Object.keys(team.bots).map((name) => [name, createBotAgent(name)]))
+const agents = Object.fromEntries(data.listBots().map((bot) => [bot.name, createBotAgent(bot)]))
+
+/**
+ * The agent for `name`, created on first use so a bot added at runtime works.
+ * The model and instructions of a turn come from the bot row in session().
+ */
+export function getAgent(name) {
+  if (!agents[name]) {
+    const bot = data.getBot(name)
+    if (!bot) throw new Error(`no such bot "${name}"`)
+    agents[name] = createBotAgent(bot)
+  }
+  return agents[name]
+}
 
 export function botNames() {
-  return Object.keys(team.bots)
+  return data.listBots().map((bot) => bot.name)
 }
 
 export async function closeAgents() {
