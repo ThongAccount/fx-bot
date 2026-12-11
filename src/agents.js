@@ -6,10 +6,14 @@ import { openData } from './data.js'
 import { openDurability } from './durability.js'
 import { prepareFxHome } from './home.js'
 import { makeTools } from './tools.js'
+import { prepareWorkDir } from './workdir.js'
 
 // Home first: it sets FX_SESSIONS_DIR, so libfx `local()` below uses
 // <FX_HOME>/sessions instead of its own temporary folder.
 const { home } = prepareFxHome()
+
+// The one folder the file tools may touch. Created before the agents exist.
+export const workDir = prepareWorkDir({ fxHome: home })
 
 const team = await loadTeam()
 
@@ -43,7 +47,7 @@ export const data = openData({
 
 export const groups = team.groups
 
-const tools = makeTools({ data, groups })
+const tools = makeTools({ data, groups, workDir })
 
 function createBotAgent(name) {
   const options = {
