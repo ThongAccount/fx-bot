@@ -1,5 +1,6 @@
-import { mkdir, open, readdir, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, open, readdir, stat, writeFile } from 'node:fs/promises'
 import { dirname, relative, sep } from 'node:path'
+import { logEvent } from './debug.js'
 import { assertName } from './names.js'
 import { fetchPublic, htmlToText, readCapped } from './web.js'
 import { resolveInside } from './workdir.js'
@@ -7,9 +8,12 @@ import { resolveInside } from './workdir.js'
 const MAX_MESSAGE_CHARS = 4000
 // libfx rejects a tool result over 64 KiB, so stay under it.
 const MAX_RESULT_BYTES = 60 * 1024
-// Same limit for text that the file and web tools return.
+// Defaults stay small, so one result cannot eat a quarter of a 64k window.
+const DEFAULT_TEXT_BYTES = 16 * 1024
 const MAX_TEXT_BYTES = 64 * 1024
 const MAX_WRITE_BYTES = 256 * 1024
+const MAX_MEMORY_BYTES = 4 * 1024
+const MAX_RECALL_BYTES = 8 * 1024
 const MAX_ENTRIES = 200
 const MAX_DEPTH = 3
 
@@ -25,17 +29,28 @@ function clip(text) {
  * model still gets valid JSON. `clip` is the last resort for results without
  * a `text` field.
  */
-function fitJson(value) {
+function fitJson(value, maxBytes = MAX_RESULT_BYTES) {
   let result = value
   let text = JSON.stringify(result)
-  while (Buffer.byteLength(text, 'utf8') > MAX_RESULT_BYTES && typeof result.text === 'string') {
-    const over = Buffer.byteLength(text, 'utf8') - MAX_RESULT_BYTES
+  while (Buffer.byteLength(text, 'utf8') > maxBytes && typeof result.text === 'string') {
+    const over = Buffer.byteLength(text, 'utf8') - maxBytes
     const cut = result.text.slice(0, Math.max(0, result.text.length - over - 8))
     if (cut.length === 0) break
     result = { ...result, text: cut, truncated: true, bytes: Buffer.byteLength(cut, 'utf8') }
     text = JSON.stringify(result)
   }
-  return Buffer.byteLength(text, 'utf8') > MAX_RESULT_BYTES ? clip(text) : text
+  return Buffer.byteLength(text, 'utf8') > maxBytes ? clip(text) : text
+}
+
+/** Keep a list of notes under `maxBytes` by dropping the oldest. */
+function fitNotes(value, maxBytes) {
+  let result = value
+  let text = JSON.stringify(result)
+  while (Buffer.byteLength(text, 'utf8') > maxBytes && result.notes.length > 1) {
+    result = { ...result, notes: result.notes.slice(0, -1), dropped: (result.dropped ?? 0) + 1 }
+    text = JSON.stringify(result)
+  }
+  return text
 }
 
 function callerName(context) {
@@ -45,14 +60,14 @@ function callerName(context) {
 
 function callerGroup(context) {
   const group = context?.context?.group
-  return typeof group === 'string' && group !== '' ? group : 'unknown'
+  return typeof group === 'string' && group !== '' ? group : null
 }
 
-/** A refused file or web call becomes a result the model can read, not a throw. */
+/** A refused file, web, bot or group call becomes a result the model reads. */
 function safe(execute) {
   return async (input, context) => {
     try {
-      return await execute(input, context)
+      return await execute(input ?? {}, context)
     } catch (error) {
       return JSON.stringify({ ok: false, error: error?.message ?? String(error) })
     }
@@ -63,28 +78,50 @@ function shown(root, full) {
   return relative(root, full).split(sep).join('/')
 }
 
-/**
- * The tools both bots share. `data` is the data module, `groups` the known
- * groups, `workDir` the one folder the file tools may touch. A fake
- * `{ sessionId, executionId, signal, context }` is enough to call `execute()`
- * in a test.
- */
-export function makeTools({ data, groups, workDir }) {
-  const known = new Set(groups)
-
-  function checkGroup(value) {
-    if (typeof value !== 'string' || !known.has(value)) {
-      throw new Error(`Unknown group "${value ?? ''}". Groups: ${[...known].join(', ')}`)
-    }
-    assertName(value, 'group')
-    return value
+function publicBot(bot) {
+  return {
+    name: bot.name,
+    model: bot.model,
+    modelSource: bot.model === null ? 'FX_MODEL' : 'own',
+    createdAt: bot.createdAt,
+    updatedAt: bot.updatedAt,
   }
+}
 
+function publicGroup(data, group) {
+  const members = data.listMembers(group.name).map((row) => row.bot)
+  return {
+    name: group.name,
+    adminBot: group.adminBot,
+    replyMode: group.replyMode,
+    memberCount: members.length,
+    members,
+  }
+}
+
+/**
+ * The ten tools both bots share. `data` is the data module, `workDir` the one
+ * folder the file tools may touch. A fake `{ sessionId, executionId, signal,
+ * context }` is enough to call `execute()` in a test.
+ */
+export function makeTools({ data, workDir }) {
   function workspace() {
     if (typeof workDir !== 'string' || workDir === '') {
       throw new Error('the workspace folder is not set')
     }
     return workDir
+  }
+
+  function checkGroup(value) {
+    if (typeof value !== 'string' || value.trim() === '') throw new Error('group must be a non-empty string')
+    const name = value.trim()
+    assertName(name, 'group')
+    const group = data.getGroup(name)
+    if (!group) {
+      const names = data.listGroups().map((row) => row.name)
+      throw new Error(`no such group "${name}". Groups: ${names.length ? names.join(', ') : 'none'}`)
+    }
+    return group
   }
 
   return [
@@ -95,7 +132,7 @@ export function makeTools({ data, groups, workDir }) {
       inputSchema: {
         type: 'object',
         properties: {
-          group: { type: 'string', description: 'Target group name, for example "main" or "side".' },
+          group: { type: 'string', description: 'Target group name, for example "main".' },
           message: { type: 'string', description: `The message to post, at most ${MAX_MESSAGE_CHARS} characters.` },
         },
         required: ['group', 'message'],
@@ -104,7 +141,7 @@ export function makeTools({ data, groups, workDir }) {
       idempotent: false,
       writes: true,
       async execute(input, context) {
-        const group = checkGroup(input?.group)
+        const group = checkGroup(input?.group).name
         const message = input?.message
         if (typeof message !== 'string' || message.trim() === '') {
           throw new Error('message must be a non-empty string')
@@ -130,7 +167,7 @@ export function makeTools({ data, groups, workDir }) {
       },
       idempotent: true,
       async execute(input) {
-        const group = checkGroup(input?.group)
+        const group = checkGroup(input?.group).name
         const asked = Number.isInteger(input?.limit) ? input.limit : 10
         const limit = Math.min(Math.max(asked, 1), 50)
         const messages = data.recentMessages(group, limit).map((row) => ({
@@ -187,7 +224,6 @@ export function makeTools({ data, groups, workDir }) {
         }
 
         const base = folder === root ? '.' : shown(root, folder)
-        // Paths stay relative to the workspace root, not to the listed folder.
         await walk(folder, 1, base === '.' ? '' : base)
         return JSON.stringify({ ok: true, path: base, depth, count: entries.length, truncated, entries })
       }),
@@ -202,7 +238,7 @@ export function makeTools({ data, groups, workDir }) {
           path: { type: 'string', description: 'File to read, relative to the workspace.' },
           maxBytes: {
             type: 'integer',
-            description: `How many bytes to read, 1 to ${MAX_TEXT_BYTES}. Default ${MAX_TEXT_BYTES}.`,
+            description: `How many bytes to read, 1 to ${MAX_TEXT_BYTES}. Default ${DEFAULT_TEXT_BYTES}.`,
           },
         },
         required: ['path'],
@@ -212,7 +248,7 @@ export function makeTools({ data, groups, workDir }) {
       execute: safe(async (input) => {
         const root = workspace()
         const file = resolveInside(root, input?.path)
-        const asked = Number.isInteger(input?.maxBytes) ? input.maxBytes : MAX_TEXT_BYTES
+        const asked = Number.isInteger(input?.maxBytes) ? input.maxBytes : DEFAULT_TEXT_BYTES
         const limit = Math.min(Math.max(asked, 1), MAX_TEXT_BYTES)
 
         let info
@@ -247,14 +283,19 @@ export function makeTools({ data, groups, workDir }) {
     {
       name: 'write_file',
       description:
-        'Create or replace one text file in the bot workspace. Creates parent folders. The path is relative to the workspace root.',
+        'Create or change one text file in the bot workspace. Creates parent folders. "replace" writes the whole file (default); "append" adds to the end.',
       inputSchema: {
         type: 'object',
         properties: {
           path: { type: 'string', description: 'File to write, relative to the workspace.' },
           content: {
             type: 'string',
-            description: `The whole new text, at most ${MAX_WRITE_BYTES} bytes. It replaces the old file.`,
+            description: `The text, at most ${MAX_WRITE_BYTES} bytes.`,
+          },
+          mode: {
+            type: 'string',
+            enum: ['replace', 'append'],
+            description: '"replace" replaces the whole file (default). "append" adds to the end.',
           },
         },
         required: ['path', 'content'],
@@ -267,18 +308,22 @@ export function makeTools({ data, groups, workDir }) {
         const file = resolveInside(root, input?.path)
         const content = input?.content
         if (typeof content !== 'string') throw new Error('content must be a string')
+        const mode = input?.mode ?? 'replace'
+        if (mode !== 'replace' && mode !== 'append') throw new Error('mode must be "replace" or "append"')
         const bytes = Buffer.byteLength(content, 'utf8')
         if (bytes > MAX_WRITE_BYTES) {
           throw new Error(`content is ${bytes} bytes, over the ${MAX_WRITE_BYTES} byte limit`)
         }
 
         await mkdir(dirname(file), { recursive: true })
-        await writeFile(file, content, 'utf8')
+        if (mode === 'append') await appendFile(file, content, 'utf8')
+        else await writeFile(file, content, 'utf8')
 
         const path = shown(root, file)
         const by = callerName(context)
-        const group = callerGroup(context)
-        return JSON.stringify({ ok: true, path, bytes, by, group, message: `${by} wrote ${path}` })
+        const group = callerGroup(context) ?? 'unknown'
+        const verb = mode === 'append' ? 'appended to' : 'wrote'
+        return JSON.stringify({ ok: true, mode, path, bytes, by, group, message: `${by} ${verb} ${path}` })
       }),
     },
     {
@@ -302,7 +347,7 @@ export function makeTools({ data, groups, workDir }) {
         }
 
         const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
-        const { buffer, truncated } = await readCapped(response, MAX_TEXT_BYTES)
+        const { buffer, truncated } = await readCapped(response, DEFAULT_TEXT_BYTES)
         const raw = buffer.toString('utf8')
         const asHtml = type === 'text/html' || type === 'application/xhtml+xml' || (type === '' && /<html[\s>]/i.test(raw))
         const text = asHtml ? htmlToText(raw) : raw
@@ -316,6 +361,196 @@ export function makeTools({ data, groups, workDir }) {
           truncated,
           text,
         })
+      }),
+    },
+    {
+      name: 'manage_bot',
+      description:
+        'List, create or update bots. A new bot has no model unless you give one, so it uses FX_MODEL. After a create, add the bot to a group with manage_group.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'create', 'update'] },
+          name: { type: 'string', description: 'Bot name: 1 to 32 letters, digits, "_" or "-".' },
+          instructions: { type: 'string', description: 'The bot system prompt. Required for create.' },
+          model: {
+            type: ['string', 'null'],
+            description: 'Model id, or null to use FX_MODEL again.',
+          },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      idempotent: false,
+      execute: safe(async (input, context) => {
+        const action = input?.action
+        if (action === 'list') {
+          return JSON.stringify({
+            ok: true,
+            bots: data.listBots().map((bot) => ({ ...publicBot(bot), groups: data.groupsForBot(bot.name) })),
+          })
+        }
+        if (action === 'create') {
+          const created = data.createBot({
+            name: input?.name,
+            instructions: input?.instructions,
+            model: input?.model ?? null,
+          })
+          logEvent('bot', `create name=${created.name} by=${callerName(context)}`)
+          return JSON.stringify({ ok: true, bot: publicBot(created), message: `${callerName(context)} created bot ${created.name}` })
+        }
+        if (action === 'update') {
+          const changes = {}
+          if (input?.instructions !== undefined) changes.instructions = input.instructions
+          if (Object.hasOwn(input, 'model')) changes.model = input.model
+          if (Object.keys(changes).length === 0) throw new Error('update needs instructions or model')
+          const updated = data.updateBot(input?.name, changes)
+          logEvent('bot', `update name=${updated.name} by=${callerName(context)}`)
+          return JSON.stringify({ ok: true, bot: publicBot(updated), message: `${callerName(context)} updated bot ${updated.name}` })
+        }
+        throw new Error('action must be list, create or update')
+      }),
+    },
+    {
+      name: 'manage_group',
+      description:
+        'List, create or change groups. Any bot may create a group; after that only the group admin may change it. Reply mode is "admin" (the admin answers) or "all" (every member answers).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'create', 'add_member', 'remove_member', 'set_admin', 'set_reply_mode'],
+          },
+          group: { type: 'string', description: 'Group name.' },
+          bot: { type: 'string', description: 'The bot to add, remove, or make admin.' },
+          reply_mode: { type: 'string', enum: ['admin', 'all'], description: 'How the group answers.' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      idempotent: false,
+      execute: safe(async (input, context) => {
+        const action = input?.action
+        const caller = callerName(context)
+
+        if (action === 'list') {
+          return JSON.stringify({ ok: true, groups: data.listGroups().map((group) => publicGroup(data, group)) })
+        }
+
+        if (typeof input?.group !== 'string' || input.group.trim() === '') {
+          throw new Error('group must be a non-empty string')
+        }
+        const groupName = input.group.trim()
+
+        if (action === 'create') {
+          const adminBot =
+            typeof input?.bot === 'string' && input.bot.trim() !== '' ? input.bot.trim() : caller
+          const group = data.createGroup({
+            name: groupName,
+            adminBot,
+            replyMode: input?.reply_mode ?? 'admin',
+          })
+          logEvent('group', `create name=${group.name} admin=${group.adminBot} by=${caller}`)
+          return JSON.stringify({
+            ok: true,
+            group: publicGroup(data, group),
+            message: `${caller} created group ${group.name}; ${group.adminBot} is the admin`,
+          })
+        }
+
+        const group = checkGroup(groupName)
+        if (group.adminBot !== caller) {
+          throw new Error(`only the admin of ${group.name} can do that`)
+        }
+
+        let message
+        if (action === 'add_member') {
+          const added = data.addMember(group.name, input?.bot)
+          message = added ? `${input.bot} joined ${group.name}` : `${input.bot} is already in ${group.name}`
+        } else if (action === 'remove_member') {
+          const removed = data.removeMember(group.name, input?.bot)
+          message = removed ? `${input.bot} left ${group.name}` : `${input.bot} was not in ${group.name}`
+        } else if (action === 'set_admin') {
+          data.setGroupAdmin(group.name, input?.bot)
+          message = `${input.bot} is now the admin of ${group.name}`
+        } else if (action === 'set_reply_mode') {
+          data.setGroupReplyMode(group.name, input?.reply_mode)
+          message = `${group.name} now answers with reply mode ${input.reply_mode}`
+        } else {
+          throw new Error('action must be list, create, add_member, remove_member, set_admin or set_reply_mode')
+        }
+
+        data.appendMessage(group.name, caller, message)
+        return JSON.stringify({ ok: true, group: publicGroup(data, checkGroup(group.name)), message })
+      }),
+    },
+    {
+      name: 'remember',
+      description:
+        'Save one short note. It is private to you, or shared with the group you are in when shared is true.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: `The note, at most ${MAX_MEMORY_BYTES} bytes.` },
+          shared: { type: 'boolean', description: 'True files the note under the current group too.' },
+        },
+        required: ['text'],
+        additionalProperties: false,
+      },
+      idempotent: false,
+      execute: safe(async (input, context) => {
+        const bot = callerName(context)
+        const group = input?.shared === true ? callerGroup(context) : null
+        if (input?.shared === true && group === null) throw new Error('this turn has no group to share with')
+        const note = data.addMemory({ bot, group, text: input?.text })
+        logEvent('memory', `remember bot=${bot} group=${group ?? '-'} chars=${note.text.length}`)
+        return JSON.stringify({
+          ok: true,
+          id: note.id,
+          bot,
+          group: note.group,
+          shared: note.group !== null,
+        })
+      }),
+    },
+    {
+      name: 'recall',
+      description:
+        'Read your own notes and the notes shared with the group you are in, newest first. An empty query returns the newest notes.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Text to match in a note or its tags. Optional.' },
+          limit: { type: 'integer', description: 'How many notes, 1 to 20. Default 10.' },
+        },
+        additionalProperties: false,
+      },
+      idempotent: true,
+      execute: safe(async (input, context) => {
+        const bot = callerName(context)
+        const group = callerGroup(context)
+        const query = typeof input?.query === 'string' ? input.query : ''
+        const asked = Number.isInteger(input?.limit) ? input.limit : 10
+        const limit = Math.min(Math.max(asked, 1), 20)
+        const notes = data.searchMemories({ bot, group, query, limit })
+        logEvent('memory', `recall bot=${bot} group=${group ?? '-'} query=${JSON.stringify(query)} count=${notes.length}`)
+        return fitNotes(
+          {
+            ok: true,
+            bot,
+            group,
+            query,
+            count: notes.length,
+            notes: notes.map((note) => ({
+              text: note.text,
+              group: note.group,
+              tags: note.tags,
+              at: note.createdAt,
+            })),
+          },
+          MAX_RECALL_BYTES,
+        )
       }),
     },
   ]
