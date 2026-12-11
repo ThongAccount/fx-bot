@@ -1,0 +1,17 @@
+{
+  "name": "fx-bot",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Proof of concept: two libfx agents in one Node process, one config file, sessions in a local store.",
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "libfx": "0.0.20"
+  }
+}
