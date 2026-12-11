@@ -180,6 +180,43 @@ Tested with libfx 0.0.20 (seen with a local fake OpenAI-compatible server):
   session ids are `wrun_` plus 26 characters, and a turn streams `text_delta`,
   `tool_start` and `tool_end`.
 
+## Debug one run: `FX_DEBUG=1`
+
+Set `FX_DEBUG=1` to see what the app sends to the endpoint and what comes back.
+Debug lines go to stderr with a `[debug]` prefix, so the normal reply on stdout
+stays the same. With the variable unset, nothing extra is printed.
+
+```sh
+FX_DEBUG=1 npm start
+```
+
+What it prints:
+
+- One `request` line per model request: the URL path, the model id, the `stream`
+  value, the number of tools and messages.
+- One `body` line: the request JSON without the API key, with each tool cut to
+  its name. Long bodies stop after 6000 characters.
+- One `event` line per turn event, in order: `turn_start`, `text_delta`,
+  `reasoning_delta`, `tool_start`, `tool_end`, `turn_end` with its stop reason,
+  and `error` when a turn fails.
+- One `tool args` line per tool call, read from the raw server stream: the tool
+  name, `parsed=true` or `parsed=false`, and the arguments text exactly as the
+  model sent it. Newlines show as `\n` so each call stays on one line.
+- One `no tool call in this turn` line when a turn ends with no tool call. It
+  names the model id and the `stream` value the request used.
+
+What to look for:
+
+- `stream=true` in the `request` line. `false` means the endpoint will not stream
+  token by token.
+- `tools=2` and the two tool names in the `body` line. No tools there means the
+  request lost the `tools` field on the way.
+- `tool_start` before `tool_end`, with the same name.
+- `parsed=true` in every `tool args` line. `false` means the router or the model
+  sent arguments that are not valid JSON.
+- The model id in the `request` line matches `FX_MODEL`. A different id in the
+  answer's `model` field ends the turn with `ModelFailed`; see "What we found".
+
 ## Test
 
 ```sh
@@ -188,7 +225,8 @@ npm test
 
 The tests call no model and use no package beyond Node. They check `FX_HOME`
 resolution (default, env value, the three refused values), the SQLite session
-index across a reopen, the message log, and both tools with a fake context.
+index across a reopen, the message log, both tools with a fake context, and that
+the debug logger writes nothing when `FX_DEBUG` is unset.
 
 ## Layout
 
@@ -201,6 +239,7 @@ src/home.js        resolves FX_HOME and sets FX_SESSIONS_DIR
 src/data.js        SQLite: bots, groups, session index, message log
 src/durability.js  the one function to swap for a Postgres Workflow World
 src/tools.js       post_to_group and read_group_history
+src/debug.js       FX_DEBUG=1 output: request, events, raw tool arguments
 src/agents.js      the two module-scope agents
 src/index.js       the stdin REPL
 test/              dependency-free checks with node:test

@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { createFxAgent } from 'libfx'
 import { loadTeam } from './config.js'
+import { createDebugFetch, isDebug } from './debug.js'
 import { openData } from './data.js'
 import { openDurability } from './durability.js'
 import { prepareFxHome } from './home.js'
@@ -45,7 +46,7 @@ export const groups = team.groups
 const tools = makeTools({ data, groups })
 
 function createBotAgent(name) {
-  return createFxAgent({
+  const options = {
     name,
     model,
     instructions: team.bots[name],
@@ -53,7 +54,10 @@ function createBotAgent(name) {
     durability,
     provider,
     credentials,
-  })
+  }
+  // FX_DEBUG=1 only: log the outgoing request and the raw tool arguments.
+  if (isDebug()) options.fetch = createDebugFetch()
+  return createFxAgent(options)
 }
 
 // Created once per process. `agent.session(id)` then reopens a stored session.

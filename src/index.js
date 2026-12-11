@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
+import { lastRequest, logEvent, logNoToolCall, toolInputMark } from './debug.js'
+
 // Loaded here so a refused FX_HOME ends with one clear line, not a stack trace.
 const app = await import('./agents.js').catch((error) => {
   console.error(`Fatal: ${error?.message ?? error}`)
@@ -63,21 +65,39 @@ async function post(group, bot, message) {
 
   out(`\n${bot}@${group}>`)
   const turn = session.prompt(message)
+  logEvent('turn_start', `session=${sessionId} messageId=${turn.messageId}`, {})
   let reply = ''
-  for await (const event of turn) {
-    if (event.type === 'text_delta') {
-      reply += event.delta
-      stdout.write(event.delta)
-    } else if (event.type === 'tool_start') {
-      stdout.write(`\n[tool ${event.name} start]\n`)
-    } else if (event.type === 'tool_end') {
-      stdout.write(`[tool ${event.name} ${event.isError ? 'failed' : 'done'}]\n`)
+  let toolCalls = 0
+  try {
+    for await (const event of turn) {
+      if (event.type === 'text_delta') {
+        reply += event.delta
+        stdout.write(event.delta)
+        logEvent('text_delta', `chars=${event.delta.length}`, {})
+      } else if (event.type === 'reasoning_delta') {
+        logEvent('reasoning_delta', `chars=${event.delta.length}`, {})
+      } else if (event.type === 'tool_start') {
+        toolCalls += 1
+        stdout.write(`\n[tool ${event.name} start]\n`)
+        logEvent('tool_start', `name=${event.name} id=${event.id} input=${toolInputMark(event)}`, {})
+      } else if (event.type === 'tool_end') {
+        stdout.write(`[tool ${event.name} ${event.isError ? 'failed' : 'done'}]\n`)
+        logEvent('tool_end', `name=${event.name} isError=${event.isError}`, {})
+      }
     }
+  } catch (error) {
+    logEvent('error', `thrown=${error?.message ?? error}`, {})
+    throw error
   }
   const result = await turn.result
   stdout.write('\n')
+  logEvent('turn_end', `stopReason=${result.stopReason}`, {})
   if (result.stopReason === 'error') {
+    logEvent('error', `message=${result.error?.message ?? 'unknown error'}`, {})
     out(`[turn error: ${result.error?.message ?? 'unknown error'}]`)
+  }
+  if (toolCalls === 0) {
+    logNoToolCall(lastRequest() ?? { model: process.env.FX_MODEL, stream: 'unknown' }, {})
   }
 
   if (reply.trim() !== '') data.appendMessage(group, bot, reply)
