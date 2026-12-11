@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { fetchPublic, htmlToText, isBlockedHost, readCapped } from '../src/web.js'
+import {
+  assertPublicHost,
+  fetchPublic,
+  htmlToText,
+  isBlockedHost,
+  parseIPv4,
+  readCapped,
+} from '../src/web.js'
+
+const publicLookup = async () => [{ address: '93.184.216.34' }]
 
 test('isBlockedHost refuses localhost and private, loopback and link-local IPs', () => {
   for (const host of [
@@ -10,6 +19,7 @@ test('isBlockedHost refuses localhost and private, loopback and link-local IPs',
     '127.0.0.1',
     '127.9.9.9',
     '10.0.0.1',
+    '10.255.255.255',
     '192.168.1.1',
     '172.16.0.1',
     '172.31.255.255',
@@ -30,6 +40,53 @@ test('isBlockedHost refuses localhost and private, loopback and link-local IPs',
   }
 })
 
+test('parseIPv4 reads decimal, octal, hex and short forms', () => {
+  assert.deepEqual(parseIPv4('127.0.0.1'), [127, 0, 0, 1])
+  assert.deepEqual(parseIPv4('127.1'), [127, 0, 0, 1])
+  assert.deepEqual(parseIPv4('2130706433'), [127, 0, 0, 1])
+  assert.deepEqual(parseIPv4('0x7f.0.0.1'), [127, 0, 0, 1])
+  assert.deepEqual(parseIPv4('0177.0.0.1'), [127, 0, 0, 1])
+  assert.equal(parseIPv4('example.com'), null)
+  assert.equal(parseIPv4('256.0.0.1'), null)
+})
+
+test('isBlockedHost cannot be fooled by a numeric private form', () => {
+  for (const host of ['2130706433', '0x7f.0.0.1', '0177.0.0.1', '127.1', '0x0a.1.2.3']) {
+    assert.equal(isBlockedHost(host), true, `${host} must be blocked`)
+  }
+})
+
+test('assertPublicHost also checks what the name resolves to', async () => {
+  await assert.rejects(
+    assertPublicHost('example.com', { lookupImpl: async () => [{ address: '10.0.0.7' }] }),
+    /resolves to a local or private address/,
+  )
+  await assert.rejects(
+    assertPublicHost('example.com', {
+      lookupImpl: async () => [{ address: '93.184.216.34' }, { address: '127.0.0.1' }],
+    }),
+    /resolves to a local or private address/,
+  )
+  await assert.doesNotReject(assertPublicHost('example.com', { lookupImpl: publicLookup }))
+  await assert.rejects(
+    assertPublicHost('example.com', {
+      lookupImpl: async () => {
+        throw new Error('no dns')
+      },
+    }),
+    /could not look up/,
+  )
+
+  let called = false
+  await assertPublicHost('93.184.216.34', {
+    lookupImpl: async () => {
+      called = true
+      return []
+    },
+  })
+  assert.equal(called, false, 'a literal address needs no lookup')
+})
+
 test('htmlToText drops scripts and tags and keeps the text', () => {
   const html = `<html><head><style>p{color:red}</style><script>alert(1)</script></head>
     <body><h1>Title</h1><p>One &amp; two</p><p>Fish &lt; chips</p></body></html>`
@@ -46,11 +103,24 @@ test('fetchPublic refuses a non-http scheme and a local address', async () => {
   await assert.rejects(fetchPublic('not a url', { fetchImpl: fake }), /absolute http or https/)
   await assert.rejects(fetchPublic('http://localhost:8080/', { fetchImpl: fake }), /local or private/)
   await assert.rejects(fetchPublic('http://127.0.0.1/', { fetchImpl: fake }), /local or private/)
+  await assert.rejects(fetchPublic('http://2130706433/', { fetchImpl: fake }), /local or private/)
 })
 
 test('fetchPublic checks every redirect hop', async () => {
   const toPrivate = async () => new Response(null, { status: 302, headers: { location: 'http://10.0.0.5/admin' } })
-  await assert.rejects(fetchPublic('http://example.com/', { fetchImpl: toPrivate }), /local or private/)
+  await assert.rejects(
+    fetchPublic('http://example.com/', { fetchImpl: toPrivate, lookupImpl: publicLookup }),
+    /local or private/,
+  )
+
+  const toPrivateName = async () => new Response(null, { status: 307, headers: { location: 'http://intranet.test/' } })
+  await assert.rejects(
+    fetchPublic('http://example.com/', {
+      fetchImpl: toPrivateName,
+      lookupImpl: async (host) => (host === 'intranet.test' ? [{ address: '192.168.0.9' }] : [{ address: '93.184.216.34' }]),
+    }),
+    /resolves to a local or private/,
+  )
 
   const calls = []
   const publicHop = async (url) => {
@@ -60,14 +130,14 @@ test('fetchPublic checks every redirect hop', async () => {
     }
     return new Response('done', { status: 200, headers: { 'content-type': 'text/plain' } })
   }
-  const { response, url } = await fetchPublic('http://example.com/', { fetchImpl: publicHop })
+  const { response, url } = await fetchPublic('http://example.com/', { fetchImpl: publicHop, lookupImpl: publicLookup })
   assert.equal(response.status, 200)
   assert.equal(url.href, 'http://example.com/final')
   assert.deepEqual(calls, ['http://example.com/', 'http://example.com/final'])
 
   const loop = async () => new Response(null, { status: 302, headers: { location: 'http://example.com/again' } })
   await assert.rejects(
-    fetchPublic('http://example.com/', { fetchImpl: loop, maxRedirects: 2 }),
+    fetchPublic('http://example.com/', { fetchImpl: loop, lookupImpl: publicLookup, maxRedirects: 2 }),
     /more than 2 redirects/,
   )
 })

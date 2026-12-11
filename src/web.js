@@ -2,10 +2,54 @@
 // body, and no private or link-local address, before or after a redirect.
 // There is no POST, no headers from the model, and no proxy setting.
 
-const MAX_BODY_BYTES = 64 * 1024
+import { lookup } from 'node:dns/promises'
+
+const MAX_BODY_BYTES = 16 * 1024
 const TIMEOUT_MS = 10_000
 const MAX_REDIRECTS = 5
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308])
+
+/**
+ * Read the inet_aton forms: 127.0.0.1, 127.1, 2130706433, 0x7f.0.0.1 and
+ * 0177.0.0.1 all mean 127.0.0.1, so a private address cannot hide in them.
+ * Returns four octets, or null when the host is not an IPv4 number.
+ */
+export function parseIPv4(host) {
+  if (typeof host !== 'string' || host === '') return null
+  const parts = host.split('.')
+  if (parts.length > 4) return null
+  const numbers = []
+  for (const part of parts) {
+    if (part === '') return null
+    let value
+    if (/^0x[0-9a-f]+$/i.test(part)) value = Number.parseInt(part.slice(2), 16)
+    else if (/^0[0-7]+$/.test(part)) value = Number.parseInt(part.slice(1), 8)
+    else if (/^\d+$/.test(part)) value = Number.parseInt(part, 10)
+    else return null
+    if (!Number.isSafeInteger(value) || value < 0) return null
+    numbers.push(value)
+  }
+  const last = numbers.pop()
+  if (numbers.some((n) => n > 255)) return null
+  const room = 256 ** (4 - numbers.length)
+  if (last >= room) return null
+  let value = last
+  for (let i = 0; i < numbers.length; i += 1) value += numbers[i] * 256 ** (3 - i)
+  return [
+    Math.floor(value / 2 ** 24) % 256,
+    Math.floor(value / 2 ** 16) % 256,
+    Math.floor(value / 2 ** 8) % 256,
+    value % 256,
+  ]
+}
+
+function isPrivateIPv4([a, b]) {
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 192 && b === 168) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 169 && b === 254) return true // link-local
+  return false
+}
 
 /** True when the host is localhost or a private, loopback or link-local IP. */
 export function isBlockedHost(hostname) {
@@ -22,25 +66,50 @@ export function isBlockedHost(hostname) {
     return false
   }
 
-  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (v4) {
-    const a = Number(v4[1])
-    const b = Number(v4[2])
-    if (a === 0 || a === 10 || a === 127) return true
-    if (a === 192 && b === 168) return true
-    if (a === 172 && b >= 16 && b <= 31) return true
-    if (a === 169 && b === 254) return true // link-local
-  }
-  return false
+  const octets = parseIPv4(host)
+  return octets ? isPrivateIPv4(octets) : false
 }
 
-function checkUrl(url) {
+/** A literal IP needs no lookup; anything else might still resolve to a private one. */
+function isLiteralAddress(host) {
+  return host.includes(':') || parseIPv4(host) !== null
+}
+
+/**
+ * Refuse a local or private host, by literal address or by DNS answer. Every
+ * answer must be public, so a name with one private record is refused.
+ */
+export async function assertPublicHost(hostname, options = {}) {
+  const lookupImpl = options.lookupImpl ?? lookup
+  if (isBlockedHost(hostname)) {
+    const host = String(hostname).trim()
+    throw new Error(`url host "${host}" is local or private, so it is refused`)
+  }
+  const host = String(hostname).trim().toLowerCase().replace(/^\[/, '').replace(/\]$/, '')
+  if (isLiteralAddress(host)) return
+
+  let addresses
+  try {
+    addresses = await lookupImpl(host, { all: true, verbatim: true })
+  } catch {
+    throw new Error(`could not look up the address of "${host}"`)
+  }
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    throw new Error(`could not look up the address of "${host}"`)
+  }
+  for (const entry of addresses) {
+    const address = typeof entry === 'string' ? entry : entry?.address
+    if (isBlockedHost(address)) {
+      throw new Error(`url host "${host}" resolves to a local or private address`)
+    }
+  }
+}
+
+async function checkUrl(url, lookupImpl) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`url must use http or https, got "${url.protocol}"`)
   }
-  if (isBlockedHost(url.hostname)) {
-    throw new Error(`url host "${url.hostname}" is local or private, so it is refused`)
-  }
+  await assertPublicHost(url.hostname, { lookupImpl })
 }
 
 /** Strip tags and scripts, and turn the usual entities into characters. */
@@ -98,6 +167,7 @@ export async function readCapped(response, limit = MAX_BODY_BYTES) {
  */
 export async function fetchPublic(raw, options = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const lookupImpl = options.lookupImpl
   const timeoutMs = options.timeoutMs ?? TIMEOUT_MS
   const maxRedirects = options.maxRedirects ?? MAX_REDIRECTS
 
@@ -111,7 +181,7 @@ export async function fetchPublic(raw, options = {}) {
   const signal = AbortSignal.timeout(timeoutMs)
   let current = url
   for (let hop = 0; ; hop += 1) {
-    checkUrl(current)
+    await checkUrl(current, lookupImpl)
     const response = await fetchImpl(current, {
       method: 'GET',
       redirect: 'manual',
