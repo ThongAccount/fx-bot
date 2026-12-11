@@ -86,11 +86,14 @@ set OPENAI_API_KEY=sk-...
 npm start
 ```
 
-On Windows libfx uses its WebAssembly fallback, because the native addon is built
-for macOS and Linux. Some Node versions need the flag
-`node --experimental-wasm-jspi src/index.js` for that fallback; on Node 24 it
-runs without the flag. If you see an error about JSPI or a missing backend, add
-the flag.
+On Windows libfx uses its WebAssembly fallback, because the native addon is not
+built for Windows. Some Node versions need the flag
+`node --experimental-wasm-jspi src/index.js` for that fallback. If you see an
+error about JSPI or about no available backend, run the app with that flag:
+
+```bat
+node --experimental-wasm-jspi src/index.js
+```
 
 ## REPL commands
 
