@@ -1,7 +1,5 @@
-node_modules/
 .env
-.fx-sessions/
-data/
+node_modules/
 
 # Existing ignore rule from the initial commit.
 /DeepSeek-Bot/
