@@ -1,19 +1,21 @@
-# fx-bot — two libfx agents in one process
+# fx-bot — a small bot team in one process
 
-A small proof of concept. It runs a two-bot team (`chief` and `coder`) in **one
-Node process** with [libfx](https://fx.sh/docs/lib), from **one config**, with
-**one session store** and a small database that maps each `<group>/<bot>` pair to
-its session id.
-
-Today the team runs on a DeepSeek Harness server with one config folder per bot.
-This repo tests the opposite design.
+A small proof of concept. It runs a bot team in **one Node process** with
+[libfx](https://fx.sh/docs/lib), with **one session store** and one SQLite file
+that holds the bots, the groups, the sessions, the message log and the memories.
+The bots manage the team themselves with tools: they create bots, create groups,
+add members and save notes.
 
 ## What it proves
 
-- Two durable agents in one process: one `createFxAgent()` call per bot, both
-  created once at module scope (`src/agents.js`).
-- The team is files in the repo: `bots/<name>.md` for instructions and
-  `groups.json` for the groups. No secrets in the repo.
+- One durable agent per bot in one process, all created once at module scope
+  (`src/agents.js`), plus an agent created on first use for a bot added later.
+- The team lives in SQL, not in repo files. `bots`, `groups` and
+  `group_members` are tables. A seed in `src/seed.js` writes the first team once,
+  on the first run, when there is no bot yet.
+- A bot's own model is used for its turns, through the session options. A bot
+  with no model follows `FX_MODEL`. An edited bot takes effect on its next turn,
+  with no restart.
 - Sessions survive a restart: libfx `local()` keeps them in
   `<FX_HOME>/sessions`, and a SQLite row keeps the `wrun_...` id for each
   group+bot, so a later prompt reopens the same conversation.
@@ -54,22 +56,25 @@ Everything the app writes lives under `FX_HOME`, outside the repo:
 | Path | What it holds |
 | --- | --- |
 | `<FX_HOME>/sessions/` | libfx session files, through `local()` |
-| `<FX_HOME>/bot/bot.db` | SQLite database with the bots, groups, session index and message log |
+| `<FX_HOME>/bot/bot.db` | SQLite database: bots, groups, members, session index, messages, memories |
 | `<FX_HOME>/bot/workspace/` | The files the bots read and write, unless `FX_WORK_DIR` says otherwise |
 
-Database schema, four small tables:
+Database schema:
 
 | Table | Columns | Use |
 | --- | --- | --- |
-| `bots` | `name` | One row per bot file at startup |
-| `groups` | `name` | One row per group in `groups.json` |
-| `sessions` | `group_name`, `bot`, `session_id`, `created_at` | One row per group+bot; primary key `(group_name, bot)` |
-| `messages` | `id`, `group_name`, `author`, `text`, `created_at` | The message log that the tools and `:history` read |
+| `bots` | `name` (PK), `instructions`, `model`, `created_at`, `updated_at` | One row per bot. `model` null means `FX_MODEL`. |
+| `groups` | `name` (PK), `admin_bot`, `reply_mode`, `created_at` | One row per group. `reply_mode` is `admin` or `all`. |
+| `group_members` | `group_name`, `bot`, `joined_at`, PK `(group_name, bot)` | Who is in a group. No cap on members. |
+| `memories` | `id`, `bot`, `group_name`, `text`, `tags`, `created_at` | The notes. `group_name` null means private to that bot. |
+| `sessions` | `group_name`, `bot`, `session_id`, `created_at`, PK `(group_name, bot)` | The `wrun_...` id per group+bot. |
+| `messages` | `id`, `group_name`, `author`, `text`, `created_at` | The group log that the tools and `:history` read. |
 
-All SQL is behind `src/data.js`, with five functions: `getSessionId`,
-`setSessionId`, `appendMessage`, `recentMessages`, `listGroups`. A comment there
-lists what a server-backed version must add: transactions, safe concurrent
-writers, and one writer per session.
+The column is `group_name`, not `group`, because `group` is a SQL keyword.
+
+All SQL is behind `src/data.js`. A comment there lists what a server-backed
+version must add: transactions, safe concurrent writers, and one writer per
+session.
 
 ## Environment variables
 
@@ -83,14 +88,16 @@ Copy `.env.example` to `.env` and fill it in, or set the variables in your shell
 | `FX_HOME` | no | Home folder in place of `~/.fx`. Must be absolute. |
 | `FX_SESSIONS_DIR` | no | Where libfx `local()` keeps sessions. Default `<FX_HOME>/sessions`. |
 | `FX_WORK_DIR` | no | The one folder the file tools may touch. Must be absolute. Default `<FX_HOME>/bot/workspace`. |
-| `FX_CONTEXT_WINDOW` | no | Context window libfx assumes for `FX_MODEL`. Default `64000`. |
+| `FX_CONTEXT_WINDOW` | no | Context window libfx assumes for each model. Default `64000`. |
 
 The app does not read `.env` by itself (no extra dependency). Set the variables
 in your shell, or use `node --env-file=.env src/index.js`.
 
 The base URL goes in libfx's **custom provider** option:
-`provider: { name: 'deepseek', baseUrl, models: { [model]: { contextWindow, supportsToolUse: true } } }`
-plus `credentials: async () => ({ apiKey })`.
+`provider: { name: 'deepseek', baseUrl, modelDefaults: { contextWindow, supportsToolUse: true } }`
+plus `credentials: async () => ({ apiKey })`. The defaults cover every model id,
+so a bot's own model needs no rebuild. Verified with libfx 0.0.20: a session
+model that is not listed anywhere is accepted.
 
 ## Run
 
@@ -133,38 +140,60 @@ error about JSPI or about no available backend, run the app with that flag:
 node --experimental-wasm-jspi src/index.js
 ```
 
-## Tools and safety
+## Tools
 
-Both bots get the same six tools from `src/tools.js`:
+Every bot gets the same ten tools from `src/tools.js`:
 
 | Tool | `idempotent` | What it does |
 | --- | --- | --- |
 | `post_to_group` | `false` | Write a short message into a group log. |
 | `read_group_history` | `true` | Read the last messages of a group log. |
 | `list_files` | `true` | List files under the workspace, depth 1 to 3, at most 200 entries. |
-| `read_file` | `true` | Read one UTF-8 text file, cut at 64 KiB with a note. |
-| `write_file` | `false` | Create or replace one file, parent folders included, at most 256 KiB. |
-| `fetch_url` | `true` | GET one public http or https page, cut at 64 KiB, tags stripped. |
+| `read_file` | `true` | Read one UTF-8 text file. Default 16 KiB, at most 64 KiB, with a note when cut. |
+| `write_file` | `false` | Create or change one file. `replace` by default, `append` on request. At most 256 KiB. |
+| `fetch_url` | `true` | GET one public http or https page. Default 16 KiB, tags stripped. |
+| `manage_bot` | `false` | `list`, `create` and `update` bots. |
+| `manage_group` | `false` | `list`, `create`, `add_member`, `remove_member`, `set_admin`, `set_reply_mode`. |
+| `remember` | `false` | Save one note, private or shared with the group. At most 4 KiB. |
+| `recall` | `true` | Read your own notes and the notes shared with your group, newest first. At most 8 KiB. |
 
-The workspace is `FX_WORK_DIR`, or `<FX_HOME>/bot/workspace` when that is
-unset. It is created at startup. The file tools work nowhere else:
+A refused call returns `{"ok":false,"error":"..."}` to the model. It does not
+throw, so the turn goes on. Reading a log or a file is safe; a write, a group
+change or a new bot is not, and those tools say `idempotent: false`.
+
+## Bots, groups and admin
+
+- A group has one admin bot and any number of members.
+- `main` starts with `chief` as admin, and `coder` as a member.
+- Any bot may `create` a group. The caller becomes the admin, unless `bot` names
+  another bot. The admin joins at once.
+- Every other group action needs that group's admin: `add_member`,
+  `remove_member`, `set_admin`, `set_reply_mode`. Any other bot gets
+  `only the admin of <group> can do that`.
+- `set_admin` makes another bot the admin, and adds it to the group if needed.
+  The old admin can then only read.
+- A new bot starts with no model, so it follows `FX_MODEL`. `manage_bot` with
+  `model` gives it its own. `model: null` clears it again.
+- Reply mode: `admin` means one bot answers (the admin). `all` means every
+  member answers, but only after you type `yes`.
+
+## Safety
+
+The workspace is `FX_WORK_DIR`, or `<FX_HOME>/bot/workspace` when that is unset.
+The file tools work nowhere else:
 
 - An absolute path is refused.
 - A path with `..` is refused.
 - A path that resolves outside the workspace is refused.
 - A path that leads outside through a symlink is refused. A link inside the
   workspace shows up as `link` in `list_files` and is not followed.
-- A refused call returns `{"ok":false,"error":"..."}` to the model. It does
-  not throw, so the turn goes on.
 
-`fetch_url` sends GET only, waits 10 s, and reads at most 64 KiB. It refuses
+`fetch_url` sends GET only, waits 10 s, and reads at most 16 KiB. It refuses
 `localhost`, `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
-`169.254.0.0/16`, `::1`, `fe80::/10` and any other loopback or link-local
-address. It checks each redirect hop again, so a public URL cannot bounce to a
-private one. It keeps no cookies and sends no headers from the model.
-
-`write_file` returns who wrote what, for example
-`{"ok":true,"path":"notes.md","by":"coder","message":"coder wrote notes.md"}`.
+`169.254.0.0/16`, `::1` and `fe80::/10`. It also looks up the host name and
+refuses it when any answer is private. It rejects the short numeric forms too,
+so `2130706433`, `127.1`, `0x7f.0.0.1` and `0177.0.0.1` are all refused. It
+checks every redirect hop again, and keeps no cookies.
 
 There is no shell, no command runner and no package install. Add one only as a
 separate, narrow tool.
@@ -173,12 +202,21 @@ separate, narrow tool.
 
 | Command | What it does |
 | --- | --- |
-| `:list` | Show groups, bots, and whether a session exists. |
-| `:post <group> <bot> <message>` | Send the message to that bot's session and stream the reply. |
+| `:list` | Bots, groups, each admin and reply mode, members, and whether a session exists. |
+| `:bots` | The bots and their models. |
+| `:groups` | The groups, their admin, reply mode and members. |
+| `:post <group> <message>` | Send to the group: the admin, or every member after `yes` in `all` mode. |
+| `:post <group> <bot> <message>` | Send straight to one bot's session. |
 | `:history <group> <bot>` | Print the stored conversation for that session. |
+| `:memory <bot> [query]` | The bot's notes plus the notes shared with its group. |
+| `:newbot <name>` | Create a bot with default instructions and no model. |
+| `:newgroup <name>` | Create a group with the last bot as admin. |
 | `:help` | Show the commands. |
 | `:quit` | Leave. |
 | `<text>` | Send the text to the last group and bot. |
+
+A bot name in the second place of `:post` makes it a direct call. Otherwise the
+rest is the message.
 
 `Ctrl+C` closes the agents before the process exits.
 
@@ -188,41 +226,36 @@ opaque bytes, not readable messages. Prompts are stored with the author
 
 ## What to try
 
-1. `:post main chief Plan a small login page.` — a reply streams, and the
-   `sessions` table gets a `wrun_...` id for `main/chief`.
-2. `:post main chief Post the plan to the side group.` — chief calls
-   `post_to_group`, and the message log gets a line in the `side` group.
-3. `:post side coder Read the group history and start.` — coder calls
-   `read_group_history` and sees chief's message.
-4. `:history main chief` — your message and the reply, in order.
-5. `:list`, then `:quit`, then `npm start` again and `:post main chief Continue.`
-   — the same session id is reused and the bot remembers the earlier turn. The
-   `<FX_HOME>/sessions` folder holds the conversation; `<FX_HOME>/bot/bot.db`
-   holds the id.
-6. `:post main coder List the workspace files.` — coder calls `list_files`
-   and names what is there. An empty workspace lists nothing.
-7. `:post main coder Write a file notes.md with one line: hello.` — coder
-   calls `write_file`, and the result says `coder wrote notes.md`. The file is
-   in `<FX_HOME>/bot/workspace/notes.md`.
-8. `:post main coder Read notes.md.` — coder calls `read_file` and shows the
-   line. Ask for `../../.bashrc` and it refuses, with `ok:false`.
-9. `:post main chief Fetch example.com and summarise it.` — chief calls
-   `fetch_url` and gives plain text. A `localhost` or `10.` address is
-   refused.
+1. `:list` — the seed team: `chief` is the admin of `main`, `coder` is a member.
+2. `:post main Plan a small login page.` — in `admin` mode only chief answers.
+3. `:post main coder Plan a small login page.` — a direct call to coder.
+4. `:newbot writer`, then `:post main Ask chief to add writer to main.` — chief
+   calls `manage_group add_member`, and `:groups` shows three members.
+5. `:post main Ask coder to make side a group with reply mode all.` — the
+   admin rule refuses coder until you name the right group.
+6. `:post main Remember that the deadline is Friday, shared with the group.` —
+   `remember` saves it, and `:memory coder Friday` shows it.
+7. `:post main coder Append a line to notes.md.` — `write_file` with `append`,
+   and the result says `coder appended to notes.md`.
+8. `:post main Fetch example.com and summarise it.` — plain text comes back.
+   Ask for `localhost` and it refuses.
 
 ## What we found
 
 Tested with libfx 0.0.20 (seen with a local fake OpenAI-compatible server):
 
 - **libfx checks the model id in the streamed answer.** If the answer's `model`
-  field differs from the requested `FX_MODEL`, the turn ends with `ModelFailed`
-  and a message like `requested model "deepseek-chat", but the server answered
-  with "router-model"`. The custom-provider page does not mention this check.
-  A router that rewrites the model id will hit it: set `FX_MODEL` to the id that
-  the router echoes back.
+  field differs from the requested one, the turn ends with `ModelFailed` and a
+  message like `requested model "deepseek-chat", but the server answered with
+  "router-model"`. A router that rewrites the model id will hit it: set the
+  bot's model to the id that the router echoes back.
 - **libfx sends one extra model request after each turn**, for the session
   title: no tools, two messages. The API reference has `titleModel` for this,
   but the providers page does not say it happens by default.
+- **A session model and session instructions work.** `agent.session(id, {
+  model, instructions })` changes the model and the system prompt for that
+  turn, and the provider needs no list of model ids when it sets
+  `modelDefaults`.
 - The rest matched the docs: requests go to `{baseUrl}/chat/completions`,
   `provider: { name, baseUrl, models }` with `credentials()` for the key,
   session ids are `wrun_` plus 26 characters, and a turn streams `text_delta`,
@@ -244,27 +277,29 @@ What it prints:
   value, the number of tools and messages.
 - One `body` line: the request JSON without the API key, with each tool cut to
   its name. Long bodies stop after 6000 characters.
-- One `event` line per turn event, in order: `turn_start`, `text_delta`,
-  `reasoning_delta`, `tool_start`, `tool_end`, `turn_end` with its stop reason,
-  and `error` when a turn fails.
+- One `event` line per turn event, in order: `turn_start` (with the bot and its
+  model), `text_delta`, `reasoning_delta`, `tool_start`, `tool_end`, `turn_end`
+  with its stop reason, bot and model, and `error` when a turn fails.
+- One `memory` line when `remember` or `recall` runs, with the bot, the group
+  and the size or the count.
+- One `bot` line when `manage_bot` creates or updates a bot.
 - One `tool args` line per tool call, read from the raw server stream: the tool
   name, `parsed=true` or `parsed=false`, and the arguments text exactly as the
   model sent it. Newlines show as `\n` so each call stays on one line.
-- One `no tool call in this turn` line when a turn ends with no tool call. It
-  names the model id and the `stream` value the request used.
+- One `no tool call in this turn` line when a turn ends with no tool call.
 
 What to look for:
 
 - `stream=true` in the `request` line. `false` means the endpoint will not stream
   token by token.
-- `tools=6` and the six tool names in the `body` line. No tools there means the
-  request lost the `tools` field on the way. Some routers cut a long tool list;
-  if the list is shorter than six, that is the cause.
+- `tools=10` and the ten tool names in the `body` line. No tools there means the
+  request lost the `tools` field on the way.
 - `tool_start` before `tool_end`, with the same name.
 - `parsed=true` in every `tool args` line. `false` means the router or the model
   sent arguments that are not valid JSON.
-- The model id in the `request` line matches `FX_MODEL`. A different id in the
-  answer's `model` field ends the turn with `ModelFailed`; see "What we found".
+- The model id in the `request` line matches the bot's model, or `FX_MODEL` for
+  a bot with none. A different id in the answer's `model` field ends the turn
+  with `ModelFailed`; see "What we found".
 
 ## Test
 
@@ -273,30 +308,31 @@ npm test
 ```
 
 The tests call no model and use no package beyond Node. They check `FX_HOME`
-and `FX_WORK_DIR` resolution (default, env value, the refused values), the
-SQLite session index across a reopen, the message log, all six tools with a
-fake context, every path refusal (absolute, `..`, outside, symlink), the file
-size limits, the web host guard before and after a redirect, and that the
-debug logger writes nothing when `FX_DEBUG` is unset.
+and `FX_WORK_DIR` resolution, the SQLite session index across a reopen, the
+message log, bots, groups, members and memories in SQL, the seed once only,
+admin enforcement for every group action, the reply-mode rule, the ten tools
+with a fake context, every path refusal, the file size limits, the web host
+guard before and after a redirect and by DNS answer, the numeric IP forms, and
+that the debug logger writes nothing when `FX_DEBUG` is unset.
 
 ## Layout
 
 ```
-bots/chief.md      chief's instructions
-bots/coder.md      coder's instructions
-groups.json        the groups
-src/config.js      loads bots and groups from the repo
 src/home.js        resolves FX_HOME and sets FX_SESSIONS_DIR
-src/data.js        SQLite: bots, groups, session index, message log
+src/data.js        SQLite: bots, groups, members, sessions, messages, memories
+src/seed.js        the first-run team, written only when there is no bot
+src/team.js        the model and session options for one turn
+src/reply.js       which bots answer, and the "all" question
 src/durability.js  the one function to swap for a Postgres Workflow World
 src/workdir.js     FX_WORK_DIR and the path guard for every file tool
 src/web.js         the host guard, HTML to text, and the capped GET
-src/tools.js       the six tools both bots share
+src/tools.js       the ten tools every bot shares
 src/debug.js       FX_DEBUG=1 output: request, events, raw tool arguments
-src/agents.js      the two module-scope agents
+src/agents.js      one agent per bot, created once or on first use
 src/index.js       the stdin REPL
 test/              dependency-free checks with node:test
 ```
 
 `.env` and `node_modules` are not committed. The app writes nothing else into
-the repo.
+the repo. There are no bot or group files to edit: change them with the tools,
+or with `:newbot` and `:newgroup`.
