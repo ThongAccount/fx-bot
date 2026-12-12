@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { newTurnId, promptText } from './context.js'
+import { newTurnId } from './context.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { addMember, deleteBotPlan, deleteGroupPlan, removeMember, setAdmin, setMode } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
-import { runTurn } from './turn.js'
+import { replyPrompt, runTurn } from './turn.js'
 
 // Loaded here so a refused FX_HOME ends with one clear line, not a stack trace.
 const app = await import('./agents.js').catch((error) => {
@@ -148,8 +148,9 @@ async function promptBot(group, bot, message, run = {}) {
   data.appendMessage(group, `you:${bot}`, message, turnId)
 
   out(`\n${bot}@${group}>`)
-  // The turn context goes on top of the prompt; the message itself is unchanged.
-  const turn = session.prompt(promptText(run.context ?? '', message))
+  // The block goes on top of the prompt, then the message unchanged. Built from
+  // this turn's rows, so every mode gets it and a one-bot turn gets none.
+  const turn = session.prompt(replyPrompt({ data, group, turnId, message }))
   logEvent('turn_start', `session=${sessionId} messageId=${turn.messageId} bot=${bot} model=${model}`, {})
   let reply = ''
   let toolCalls = 0
@@ -211,14 +212,13 @@ async function postToGroup(groupName, message) {
   await sendTurn(group.name, targets, message)
 }
 
-/** One chain turn: the bots run in order, so each sees the bots before it. */
+/** One turn: the bots run in order with one id, so each reads the earlier replies. */
 async function sendTurn(group, bots, message) {
   await runTurn({
-    data,
     group,
     bots,
     message,
-    prompt: (bot, { turnId, context }) => promptBot(group, bot, message, { turnId, context }),
+    prompt: (bot, { turnId }) => promptBot(group, bot, message, { turnId }),
   })
 }
 

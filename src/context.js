@@ -1,7 +1,8 @@
-// The context block a bot gets at the top of its prompt in a chain turn.
+// The context block a bot gets at the top of its prompt.
 //
 // It holds only replies and tool calls of the same turn, never a tool result
-// and never file contents. A bot that runs first gets no block.
+// and never file contents. A bot whose reply is the first of its turn gets no
+// block, in every reply mode.
 
 export const MAX_BLOCK_BYTES = 4 * 1024
 export const MAX_REPLY_CHARS = 2000
@@ -30,17 +31,17 @@ function entryLines(entry) {
 }
 
 /**
- * The block for one bot, or '' for the first bot of a turn. When the whole
- * thing would pass 4 KiB the newest bots' entries are kept and one line says
- * that older ones were cut.
+ * The block for one reply, or '' when this reply is the first of its turn. When
+ * the whole thing would pass 4 KiB the newest bots' entries are kept and one
+ * line says that older ones were cut.
  */
-export function buildTurnContext({ group, turnId, position, total, entries = [] }) {
+export function buildTurnContext({ group, turnId, entries = [] }) {
   const earlier = (Array.isArray(entries) ? entries : []).filter(
     (entry) => entry && (typeof entry.reply === 'string' || (entry.calls?.length ?? 0) > 0),
   )
   if (earlier.length === 0) return ''
 
-  const head = `[group ${group}, turn ${turnId}, you are ${position} of ${total}]`
+  const head = `[group ${group}, turn ${turnId}]`
   const lead = 'Earlier in this turn:'
   const notice = '(earlier entries cut)'
   const room = MAX_BLOCK_BYTES - Buffer.byteLength(`${head}\n${lead}`) - Buffer.byteLength(`\n${notice}`)
