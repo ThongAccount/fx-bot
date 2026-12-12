@@ -97,7 +97,7 @@ export function BotPanel({ pane, leaving, covered, roster, actions, useSessions,
     }),
     h('div', { className: 'bt-panel-view bt-panel-details' },
       h(DetailsDrawer, {
-        sessionId: pane.id, startRenaming: pane.renaming, startTab: pane.tab, hasStrip: true,
+        sessionId: pane.id, startTab: pane.tab, hasStrip: true,
         extraMenuItems: [], onSelectSideApp: null,
         roster, actions, useSessions, useSessionStatus, useActivity, useWork,
         useBrowserTabs: useTabs, useBrowserPages: usePages, useBrowserHolds: useHolds, useComputer,

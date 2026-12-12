@@ -1,22 +1,19 @@
-import { createElement as h, useCallback, useEffect, useState } from 'react'
+import { createElement as h, useState } from 'react'
 import { isMainOf } from './sources.js'
-import { PlusIcon, ChevronRightIcon, PencilIcon } from './icons.js'
-import { AdminStar, BotAvatar, BotMark, RoomAvatar } from './mark.js'
-import { AvatarEditor, Card, Row, InlineText, SwitchRow } from './bot-settings.js'
-import { Segmented, useLinger } from './motion.js'
-import { WorkingFolders } from './folder-menu.js'
-import { PermissionPicker } from './permission-picker.js'
-import { ChatBackgroundSection } from './appearance-page.js'
+import { PlusIcon, ChevronRightIcon } from './icons.js'
+import { AdminStar, BotAvatar } from './mark.js'
+import { Card, Row, InlineText, SwitchRow } from './bot-settings.js'
+import { Segmented } from './motion.js'
 import { t } from './i18n.js'
-import { ApprovalSettings } from './approval-settings.js'
 
+// fx-bot's reply modes for a group (POST /api/groups/:name/mode in src/web.js).
 export const ROOM_MODES = [
-  ['admin', 'Admin leads', 'The admin answers plain messages.'],
-  ['everyone', 'Everyone', 'Every member answers in turn, admin first.'],
+  ['admin', 'Admin'],
+  ['all', 'Everyone'],
+  ['chain', 'Chain'],
 ]
 
-// Without an admin the host answers as everyone, whatever the stored mode says.
-export const shownMode = (room, roster) => (roster.byId[room.admin] ? room.mode : 'everyone')
+export const shownMode = (room) => (['admin', 'all', 'chain'].includes(room.mode) ? room.mode : 'admin')
 
 export function roomSubtitle(room, roster) {
   const admin = roster.byId[room.admin]
@@ -64,106 +61,30 @@ export function GroupTodos({ room, actions }) {
         }, '×'))))
 }
 
-// A group chat's settings as grouped cards: its name and notice, who answers, its
-// members and admin, its permissions, its sidebar place, and deleting it. The user may
-// change all of it; the host enforces what Bots may change.
-export function GroupSettingsForm({ room, roster, actions, run, onDeleted }) {
+// The one group setting fx-bot serves: who answers (POST /api/groups/:name/mode).
+// Everything else the old form edited (name, notice, folder, members, permission,
+// approvals) needs an endpoint fx-bot does not have (docs/web-ui-status.md).
+export function GroupSettingsForm({ room, roster, run }) {
   const readOnly = Boolean(roster?.readOnly)
-  const [editing, setEditing] = useState(false)
-  const [editorShown, editorLeaving] = useLinger(editing && !readOnly, 120)
-  const closeEditor = useCallback(() => setEditing(false), [])
-  const [adding, setAdding] = useState(false)
-  const [confirming, setConfirming] = useState(false)
-  useEffect(() => {
-    if (!confirming) return undefined
-    const timer = setTimeout(() => setConfirming(false), 4000)
-    return () => clearTimeout(timer)
-  }, [confirming])
-  const members = room.members.map(id => roster.byId[id]).filter(Boolean)
-  const outside = roster.bots.filter(bot => !room.members.includes(bot.id))
-  const admin = roster.byId[room.admin]
-  const mode = shownMode(room, roster)
-  const modeHint = ROOM_MODES.find(([id]) => id === mode)?.[2] ?? ''
-  const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch)))
-  const openBot = (id) => { actions.closeSettings(); actions.openSession(id) }
-  const remove = () => {
-    if (readOnly) return
-    if (!confirming) { setConfirming(true); return }
-    void Promise.resolve(run(actions.deleteRoom(room.id))).then((done) => { if (done) onDeleted?.() })
+  const mode = shownMode(room)
+  const setMode = (next) => {
+    if (readOnly || mode === next) return
+    void run(fetch(`api/groups/${encodeURIComponent(room.name)}/mode`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: next }),
+    }).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    }))
   }
   return h('div', { className: 'bt-bs' },
-    h('div', { className: 'bt-bs-hero' },
-      h('div', { className: 'bt-avatar-anchor' },
-        h('button', { type: 'button', className: 'bt-avatar-trigger', disabled: readOnly, 'aria-label': t('Edit group avatar'), 'aria-expanded': editing && !readOnly, onClick: () => { if (!readOnly) setEditing(value => !value) } },
-          h(RoomAvatar, { room, roster, size: 64 }),
-          h('span', { className: 'bt-avatar-pencil', 'aria-hidden': true }, h(PencilIcon))),
-        editorShown ? h(AvatarEditor, { room, actions, run, onClose: closeEditor, leaving: editorLeaving }) : null),
-      h('div', { className: 'bt-bs-who' },
-        h('span', { className: 'bt-bs-name' }, room.name),
-        h('span', { className: 'bt-bs-sub' }, roomSubtitle(room, roster)))),
-    h(Card, { title: t('Profile') },
-      h(Row, { label: t('Name'), hint: t('Leave it empty to name the group after its members.') },
-        h(InlineText, { label: t('Group name'), value: room.named ? room.name : '', placeholder: t('Name after members'), maxLength: 60, disabled: readOnly, onSave: name => update({ name }) })),
-      h(Row, { label: t('Notice'), stack: true },
-        h(InlineText, { label: t('Group notice'), value: room.notice, multiline: true, maxLength: 2000, disabled: readOnly, placeholder: t('Shared instructions every member reads before speaking…'), onSave: notice => update({ notice }) }))),
     h(Card, { title: t('Who answers') },
       h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
         h(Segmented, { label: t('Who answers'), value: mode }, ROOM_MODES.map(([id, label]) => h('button', {
-          key: id, type: 'button', 'aria-pressed': mode === id, disabled: readOnly || (id === 'admin' && !admin),
-          title: id === 'admin' && !admin ? t('Choose an admin first') : undefined,
-          onClick: () => { if (!readOnly && mode !== id) void update({ mode: id }) },
-        }, t(label)))),
-        h('span', { key: mode, className: 'bt-set-hint bt-veil' }, `${t(modeHint)} ${t('Use @Name in your message to choose who answers.')}`))),
-    h(Card, { title: t('Working folder') },
-      h(WorkingFolders, {
-        workDir: room.workDir,
-        extraDirs: room.extraDirs,
-        group: true,
-        multiple: true,
-        actions,
-        run,
-        disabled: readOnly,
-        onChange: patch => update(patch),
-      })),
-    h(GroupPermission, { room, catalog: roster.permissions, update, disabled: readOnly }),
-    h(ApprovalSettings, { target: room, group: true, roster, Card }),
-    h(Card, { title: t('Members · {count}', { count: members.length }) },
-      members.map((member) => {
-        const leads = room.admin === member.id
-        return h('div', { key: member.id, className: 'bt-set-row bt-bs-row bt-gs-member' },
-          h('button', { type: 'button', className: 'bt-gs-who', title: t("Open {name}'s chat", { name: member.name }), onClick: () => openBot(member.id) },
-            h(BotAvatar, { bot: member, size: 26, main: isMainOf(roster, member.id), admin: leads, live: false }),
-            h('span', { className: 'bt-row-title' }, member.name),
-            leads ? h('span', { className: 'bt-tag' }, t('Admin')) : null),
-          leads
-            ? h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, title: t('Leave the group without an admin'), onClick: () => update({ admin: null }) }, t('Unset'))
-            : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, onClick: () => update({ admin: member.id }) }, t('Make admin')),
-          members.length > 2 ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null)
-      }),
-      adding && !readOnly
-        ? [...outside.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row bt-bs-row bt-gs-pick', onClick: () => { setAdding(false); void update({ add: [bot.id] }) } },
-            h(BotMark, { bot, size: 22 }),
-            h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, bot.name)),
-            h('span', { className: 'bt-set-hint' }, t('Add')))),
-          h('button', { key: 'cancel', type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', onClick: () => setAdding(false) }, t('Cancel'))]
-        : outside.length > 0
-          ? h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add member'))
-          : null,
-      h('div', { className: 'bt-set-row bt-gs-note' }, h('span', { className: 'bt-set-hint' },
-        // The host checks for two members on every change, even a rename.
-        members.length < 2 ? t('Add a Bot first: a group chat needs at least two.')
-          : admin ? t('As admin, {name} can assign work to members, change group settings, and post here.', { name: admin.name })
-            : t('No admin yet. An admin can assign work to members, change group settings, and post here.')))),
-    h(ChatBackgroundSection, { owner: room, ownerKind: 'room', actions, run, Section: Card, disabled: readOnly }),
-    h(Card, { title: t('Sidebar') },
-      h(SwitchRow, { label: t('Pin'), on: room.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(room.id, { pinned })) }),
-      h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: room.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(room.id, { hidden })) })),
-    h(Card, { title: t('Manage') },
-      h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, 'data-confirm': confirming || undefined, onClick: remove },
-        h('span', { className: 'bt-set-copy' },
-          h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: room.name }) : t('Delete group')),
-          h('span', { className: 'bt-set-hint' }, confirming ? t('Click again to delete. Its history is archived.') : t('Removes the group chat. Its members stay on the team.'))),
-        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))))
+          key: id, type: 'button', 'aria-pressed': mode === id, disabled: readOnly,
+          onClick: () => setMode(id),
+        }, t(label)))))))
 }
 
 // A new group chat from Settings: its admin first, then the other members, then a name
