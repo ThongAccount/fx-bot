@@ -158,6 +158,13 @@ export function openData({ file }) {
   const readMessages = db.prepare(
     'SELECT author, text, turn_id, created_at FROM messages WHERE group_name = ? ORDER BY id DESC LIMIT ?',
   )
+  const readMessagePage = db.prepare(
+    'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
+  )
+  const countMessagesAfter = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ? AND id > ?')
+  const readToolCallsSince = db.prepare(
+    'SELECT id, bot, turn_id, name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND (? IS NULL OR created_at >= ?) ORDER BY id',
+  )
   const readTurnMessages = db.prepare(
     "SELECT author, text FROM messages WHERE group_name = ? AND turn_id = ? AND author NOT LIKE 'you:%' ORDER BY id",
   )
@@ -290,6 +297,46 @@ export function openData({ file }) {
       }))
     },
 
+    /**
+     * One page of the group log, oldest first. `before` is a message id: only
+     * older rows come back. The web UI reads the log through this.
+     */
+    messageRows(group, { before = null, limit = 50 } = {}) {
+      assertName(group, 'group')
+      const n = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 200)
+      const cursor =
+        before === null || before === undefined || before === '' ? null : Math.trunc(Number(before))
+      return readMessagePage.all(group, cursor, cursor, n).reverse().map((row) => ({
+        id: row.id,
+        author: row.author,
+        text: row.text,
+        turnId: row.turn_id,
+        createdAt: row.created_at,
+      }))
+    },
+
+    /** How many messages are newer than `afterId`, for the web unread badge. */
+    unreadCount(group, afterId = 0) {
+      assertName(group, 'group')
+      const id = Number.isFinite(Number(afterId)) ? Math.trunc(Number(afterId)) : 0
+      return Number(countMessagesAfter.get(group, id).n)
+    },
+
+    /** The tool calls of a group at or after `since` (an ISO time). */
+    toolCallsSince(group, since = null) {
+      assertName(group, 'group')
+      const from = typeof since === 'string' && since !== '' ? since : null
+      return readToolCallsSince.all(group, from, from).map((row) => ({
+        id: row.id,
+        bot: row.bot,
+        turnId: row.turn_id,
+        name: row.name,
+        args: row.args,
+        ok: row.ok === 1,
+        createdAt: row.created_at,
+      }))
+    },
+
     recentMessages(group, limit = 10) {
       assertName(group, 'group')
       const n = Math.max(1, Math.trunc(limit) || 10)
@@ -362,9 +409,9 @@ export function openData({ file }) {
 
     setGroupReplyMode(name, mode) {
       assertName(name, 'group')
-      checkReplyMode(mode)
+      const clean = checkReplyMode(mode)
       if (!readGroup.get(name)) throw new Error(`no such group "${name}"`)
-      writeReplyMode.run(mode, name)
+      writeReplyMode.run(clean, name)
       return data.getGroup(name)
     },
 

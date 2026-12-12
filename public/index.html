@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>fx-bot team</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="rail">
+        <button id="newGroup" class="rail-add" type="button" title="New group (REPL: :newgroup)">+</button>
+        <nav id="railGroups" class="rail-groups" aria-label="Groups"></nav>
+        <div class="rail-foot"><span class="rail-mark">fx</span></div>
+      </aside>
+
+      <main class="chat">
+        <header class="chat-head">
+          <div class="head-pill">
+            <span id="groupName" class="head-name">…</span>
+            <div id="headAvatars" class="head-avatars"></div>
+          </div>
+          <button id="modeChip" class="mode-chip" type="button" title="Change the reply mode"></button>
+        </header>
+
+        <section id="messages" class="messages" aria-live="polite"></section>
+
+        <footer class="composer-wrap">
+          <div id="confirmBar" class="confirm-bar" hidden>
+            <span id="confirmText"></span>
+            <div class="confirm-actions">
+              <button id="confirmSend" class="btn-primary" type="button">Send</button>
+              <button id="confirmCancel" class="btn-ghost" type="button">Cancel</button>
+            </div>
+          </div>
+          <form id="composer" class="composer">
+            <input id="input" class="composer-input" type="text" autocomplete="off" placeholder="Message the group" />
+            <button class="send" type="submit" title="Send" aria-label="Send">↑</button>
+          </form>
+          <p class="hint">Type <code>@name</code> to call one bot. The group mode decides the other replies.</p>
+        </footer>
+      </main>
+
+      <aside id="panel" class="panel" hidden>
+        <div class="panel-top">
+          <button id="panelClose" class="icon-btn" type="button" aria-label="Close">✕</button>
+        </div>
+        <div id="panelBody" class="panel-body"></div>
+      </aside>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

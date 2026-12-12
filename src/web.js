@@ -1,0 +1,420 @@
+// The local HTTP server for the bot team: one small JSON API, one SSE reply
+// stream and three static files. It reads and writes the same SQLite data as
+// the REPL, through src/data.js, so both share bots, groups, messages and notes.
+// Node built-ins only, no dependency and no build step.
+
+import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { newTurnId } from './context.js'
+import { replyTargets } from './reply.js'
+import { resolvedModel } from './team.js'
+
+const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url))
+const MAX_TEXT_BYTES = 8 * 1024
+const MAX_BODY_BYTES = 16 * 1024
+const DEFAULT_LIMIT = 60
+const MAX_LIMIT = 200
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+}
+
+function sendJson(res, status, body) {
+  const text = JSON.stringify(body)
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  res.end(text)
+}
+
+function fail(res, status, message) {
+  sendJson(res, status, { error: message })
+}
+
+function httpError(status, message) {
+  const error = new Error(message)
+  error.status = status
+  return error
+}
+
+async function readJson(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) throw httpError(413, 'the request body is too big')
+    chunks.push(chunk)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (raw === '') return {}
+  try {
+    const value = JSON.parse(raw)
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('not an object')
+    }
+    return value
+  } catch {
+    throw httpError(400, 'the body must be a JSON object')
+  }
+}
+
+function checkGroupRow(data, name) {
+  if (typeof name !== 'string' || name.trim() === '') throw httpError(400, 'group must not be empty')
+  const group = data.getGroup(name)
+  if (!group) throw httpError(404, `no such group "${name}"`)
+  return group
+}
+
+function memberNames(data, group) {
+  return data.listMembers(group).map((row) => row.bot)
+}
+
+function modelSource(bot) {
+  return bot.model === null ? 'FX_MODEL' : 'own'
+}
+
+function botCheck(data, name) {
+  const bot = data.getBot(name)
+  if (!bot) throw httpError(404, `no such bot "${name}"`)
+  return bot
+}
+
+/** The sidebar and header data: bots, groups, members, modes and unread. */
+export function buildState(data, seen = new Map()) {
+  const bots = data.listBots().map((bot) => ({
+    name: bot.name,
+    model: resolvedModel(bot),
+    modelSource: modelSource(bot),
+  }))
+  const groups = data.listGroups().map((group) => {
+    const members = data.listMembers(group.name).map((row) => ({ name: row.bot, admin: row.bot === group.adminBot }))
+    return {
+      name: group.name,
+      adminBot: group.adminBot,
+      replyMode: group.replyMode,
+      members,
+      unread: data.unreadCount(group.name, seen.get(group.name) ?? 0),
+    }
+  })
+  return { bots, groups }
+}
+
+/**
+ * One page of a group log, oldest first, with the tool calls in time order.
+ * A user row is stored once per bot (`you:<bot>`), so equal rows of one turn
+ * show once, as `you`.
+ */
+export function buildLog(data, group, { before = null, limit = DEFAULT_LIMIT } = {}) {
+  const groupRow = checkGroupRow(data, group)
+  const asked = Math.min(Math.max(Math.trunc(Number(limit)) || DEFAULT_LIMIT, 1), MAX_LIMIT)
+  const rows = data.messageRows(groupRow.name, { before, limit: asked + 1 })
+  const hasMore = rows.length > asked
+  const page = hasMore ? rows.slice(1) : rows
+
+  const entries = []
+  const seenUser = new Set()
+  for (const row of page) {
+    const isUser = row.author.startsWith('you:')
+    if (isUser) {
+      const key = `${row.turnId ?? row.id}`
+      if (seenUser.has(key)) continue
+      seenUser.add(key)
+    }
+    entries.push({
+      id: `m${row.id}`,
+      seq: row.id,
+      kind: 'message',
+      author: isUser ? 'you' : row.author,
+      text: row.text,
+      turnId: row.turnId,
+      at: row.createdAt,
+    })
+  }
+
+  if (page.length > 0) {
+    const from = page[0].createdAt
+    for (const call of data.toolCallsSince(groupRow.name, from)) {
+      entries.push({
+        id: `t${call.id}`,
+        seq: call.id,
+        kind: 'tool',
+        author: call.bot,
+        name: call.name,
+        args: call.args,
+        ok: call.ok,
+        turnId: call.turnId,
+        at: call.createdAt,
+      })
+    }
+  }
+
+  // One millisecond can hold a user row, a tool call and its reply. In that
+  // case a user row goes first and a tool call goes before the bot reply, so
+  // the reply keeps its calls under it.
+  entries.sort((a, b) => {
+    if (a.at !== b.at) return a.at < b.at ? -1 : 1
+    if (a.turnId && a.turnId === b.turnId && a.kind !== b.kind) {
+      const aFirst = a.kind === 'tool' ? b.author !== 'you' : a.author === 'you'
+      return aFirst ? -1 : 1
+    }
+    return a.seq - b.seq
+  })
+
+  return {
+    group: groupRow.name,
+    adminBot: groupRow.adminBot,
+    replyMode: groupRow.replyMode,
+    members: memberNames(data, groupRow.name),
+    hasMore,
+    messages: entries,
+  }
+}
+
+/** One bot for the right panel: model, instructions, groups and notes. */
+export function buildBot(data, name) {
+  const bot = botCheck(data, name)
+  const groups = data.groupsForBot(bot.name)
+  const notes = data.searchMemories({ bot: bot.name, group: null, limit: 20 })
+  const shared = []
+  for (const group of groups) {
+    for (const note of data.searchMemories({ bot: bot.name, group, limit: 10 })) {
+      if (note.group !== null && !notes.some((own) => own.id === note.id) && !shared.some((own) => own.id === note.id)) {
+        shared.push(note)
+      }
+    }
+  }
+  const all = [...notes, ...shared]
+    .sort((a, b) => (a.id === b.id ? 0 : a.id < b.id ? 1 : -1))
+    .slice(0, 20)
+  return {
+    name: bot.name,
+    model: resolvedModel(bot),
+    modelSource: modelSource(bot),
+    instructions: bot.instructions,
+    groups,
+    notes: all.map((note) => ({
+      id: note.id,
+      text: note.text,
+      group: note.group,
+      tags: note.tags,
+      createdAt: note.createdAt,
+    })),
+  }
+}
+
+async function serveFile(res, name) {
+  let body
+  try {
+    body = await readFile(join(PUBLIC_DIR, name))
+  } catch {
+    return fail(res, 404, `no such file "${name}"`)
+  }
+  res.writeHead(200, {
+    'content-type': TYPES[name.slice(name.lastIndexOf('.'))] ?? 'application/octet-stream',
+    'cache-control': 'no-store',
+  })
+  res.end(body)
+}
+
+function sseHead(res) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+  res.write('retry: 3000\n\n')
+}
+
+function sseEvent(res, event, data) {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+}
+
+function decodePart(value) {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    throw httpError(400, 'the name in the path is not valid')
+  }
+}
+
+async function postMessage(app, res, groupName, req) {
+  const group = checkGroupRow(app.data, groupName)
+  const body = await readJson(req)
+  const text = typeof body.text === 'string' ? body.text.trim() : ''
+  if (text === '') throw httpError(400, 'text must be a non-empty string')
+  if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
+    throw httpError(400, `text is over ${MAX_TEXT_BYTES} bytes`)
+  }
+
+  const members = memberNames(app.data, group.name)
+  let targets
+  if (body.bot === undefined || body.bot === null || body.bot === '') {
+    targets = replyTargets({ adminBot: group.adminBot, replyMode: group.replyMode, members })
+  } else {
+    if (typeof body.bot !== 'string') throw httpError(400, 'bot must be a string')
+    if (!app.data.getBot(body.bot)) throw httpError(404, `no such bot "${body.bot}"`)
+    targets = [body.bot]
+  }
+  if (targets.length === 0) throw httpError(400, `group "${group.name}" has no members`)
+
+  const turnId = newTurnId()
+  // The same user row per bot as a REPL turn, so :history shows it for each.
+  for (const bot of targets) app.data.appendMessage(group.name, `you:${bot}`, text, turnId)
+
+  sseHead(res)
+  let sent = 0
+  try {
+    for await (const reply of app.run({ group: group.name, bots: targets, message: text, turnId })) {
+      sent += 1
+      sseEvent(res, 'reply', { bot: reply.bot, text: reply.text, ...(reply.error ? { error: reply.error } : {}) })
+    }
+  } catch (error) {
+    sseEvent(res, 'error', { error: error?.message ?? String(error) })
+  }
+  // A run that stops early still ends the stream, so the page leaves its wait state.
+  for (let i = sent; i < targets.length; i += 1) sseEvent(res, 'reply', { bot: targets[i], text: '', skipped: true })
+  sseEvent(res, 'done', { group: group.name, turnId, bots: targets })
+  res.end()
+}
+
+async function route(app, req, res) {
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  const parts = url.pathname.split('/').filter(Boolean)
+
+  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+    return serveFile(res, 'index.html')
+  }
+  if (req.method === 'GET' && parts.length === 1 && (parts[0] === 'app.css' || parts[0] === 'app.js')) {
+    return serveFile(res, parts[0])
+  }
+  if (parts[0] !== 'api') return fail(res, 404, `no route for ${url.pathname}`)
+
+  if (req.method === 'GET' && parts.length === 2 && parts[1] === 'state') {
+    return sendJson(res, 200, buildState(app.data, app.seen))
+  }
+
+  if (parts[1] === 'bots' && parts.length === 3 && req.method === 'GET') {
+    return sendJson(res, 200, buildBot(app.data, decodePart(parts[2])))
+  }
+
+  if (parts[1] === 'groups' && parts.length === 4) {
+    const groupName = decodePart(parts[2])
+    const group = checkGroupRow(app.data, groupName)
+
+    if (parts[3] === 'messages' && req.method === 'GET') {
+      const before = url.searchParams.get('before')
+      const limit = url.searchParams.get('limit')
+      const log = buildLog(app.data, group.name, { before, limit })
+      const last = log.messages.filter((entry) => entry.kind === 'message').at(-1)
+      if (last) app.seen.set(group.name, Number(last.id.slice(1)))
+      return sendJson(res, 200, log)
+    }
+
+    if (parts[3] === 'messages' && req.method === 'POST') {
+      return postMessage(app, res, group.name, req)
+    }
+
+    if (parts[3] === 'mode' && req.method === 'POST') {
+      const body = await readJson(req)
+      if (body.mode !== 'admin' && body.mode !== 'all' && body.mode !== 'chain') {
+        throw httpError(400, 'reply_mode must be "admin", "all" or "chain"')
+      }
+      const updated = app.data.setGroupReplyMode(group.name, body.mode)
+      return sendJson(res, 200, {
+        name: updated.name,
+        adminBot: updated.adminBot,
+        replyMode: updated.replyMode,
+        members: memberNames(app.data, updated.name),
+      })
+    }
+  }
+
+  return fail(res, 404, `no route for ${req.method} ${url.pathname}`)
+}
+
+async function handle(app, req, res) {
+  try {
+    await route(app, req, res)
+  } catch (error) {
+    const status = Number.isInteger(error?.status) ? error.status : 500
+    if (res.headersSent) {
+      if (!res.writableEnded) {
+        sseEvent(res, 'error', { error: error?.message ?? String(error) })
+        sseEvent(res, 'done', {})
+        res.end()
+      }
+      return
+    }
+    fail(res, status, error?.message ?? 'the request failed')
+  }
+}
+
+/**
+ * The app object: `handle(req, res)` is the request handler, `seen` holds one
+ * read marker per group in memory. `run` is an async generator of bot replies.
+ */
+export function createApp({ data, run, seen = new Map() }) {
+  if (typeof run !== 'function') throw new Error('createApp needs a run function')
+  const app = { data, run, seen }
+  app.handle = (req, res) => handle(app, req, res)
+  return app
+}
+
+function startServer(app, port, host) {
+  const server = createServer((req, res) => {
+    app.handle(req, res).catch(() => {})
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, host, () => resolve({ server, app, port: server.address().port }))
+  })
+}
+
+async function main() {
+  const [{ data, getAgent, closeAgents }, { askTurn }] = await Promise.all([
+    import('./agents.js'),
+    import('./engine.js'),
+  ])
+  const run = (turn) => askTurn({ data, getAgent, ...turn })
+  const seen = new Map()
+
+  // Start with the log already read, so unread counts mean "since this page opened".
+  for (const group of data.listGroups()) {
+    const rows = data.messageRows(group.name, { limit: 1 })
+    if (rows.length > 0) seen.set(group.name, rows.at(-1).id)
+  }
+
+  const asked = Number.parseInt(process.env.FX_WEB_PORT ?? '', 10)
+  const port = Number.isInteger(asked) && asked > 0 && asked < 65536 ? asked : 3000
+  const { server } = await startServer(createApp({ data, run, seen }), port, process.env.FX_WEB_HOST || '0.0.0.0')
+  console.log(`fx-bot web on http://localhost:${server.address().port}`)
+
+  let closing = false
+  const shutdown = async () => {
+    if (closing) return
+    closing = true
+    server.close()
+    try {
+      await closeAgents()
+      data.close()
+    } finally {
+      process.exit(0)
+    }
+  }
+  process.once('SIGINT', shutdown)
+  process.once('SIGTERM', shutdown)
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isMain) {
+  main().catch((error) => {
+    console.error(`Fatal: ${error?.message ?? error}`)
+    process.exit(1)
+  })
+}
