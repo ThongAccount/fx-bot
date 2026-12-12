@@ -1,7 +1,9 @@
 // Lightweight workspace tab & plugin menu builders split out of right-panel.js so
 // App never parses right-panel.js / file-preview.js / changes-review.js during cold start.
+// fx-bot serves no Files, Changes or Terminal tab (docs/web-ui-status.md), so
+// buildWorkspaceTabs only ever emits open preview and plugin tabs.
 import { t } from '../../../ds-bot/src/client/i18n.js'
-import { DiffIcon, FileIcon, FolderIcon, TerminalIcon } from '../../../ds-bot/src/client/icons.js'
+import { FileIcon } from '../../../ds-bot/src/client/icons.js'
 
 function resolvePluginTabs(pluginEntries) {
   if (!Array.isArray(pluginEntries)) return []
@@ -100,21 +102,12 @@ export function buildWorkspaceTabs(panel, pluginEntries = [], { hasSubjectDetail
   const seen = new Set()
   for (const id of openTabIds(panel)) {
     if (seen.has(id)) continue
-    if (id === 'files') {
-      seen.add(id)
-      tabs.push({ id: 'files', label: t('Files'), icon: FolderIcon, closable: true })
-    } else if (previewById.has(id)) {
+    if (previewById.has(id)) {
       seen.add(id)
       const entry = previewById.get(id)
       const base = previewBaseName(entry.path)
       const label = (nameCounts.get(base) ?? 0) > 1 ? previewDisambiguatedLabel(entry.path) : base
       tabs.push({ id, label, title: entry.path, icon: FileIcon, closable: true })
-    } else if (id === 'changes' && panel?.changes) {
-      seen.add(id)
-      tabs.push({ id: 'changes', label: t('Changes'), icon: DiffIcon, closable: true })
-    } else if (id === 'terminal') {
-      seen.add(id)
-      tabs.push({ id: 'terminal', label: t('Terminal'), icon: TerminalIcon, closable: true })
     } else if (pluginById.has(id)) {
       seen.add(id)
       const plugin = pluginById.get(id)
