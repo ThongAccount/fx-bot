@@ -6,7 +6,7 @@ fx-bot serves the DS-Bot window at `/`. The window speaks one channel,
 Every other endpoint has no answer, because there is no DS Bot backend, no
 DeepSeek Harness session, no relay, no cloud account and no usage metering.
 
-**Of 26 controls, 10 work and 16 are dead. The 16 are removed.**
+**Of 34 controls, 14 work and 20 are dead. The 20 are removed.**
 
 ## Controls in the reachable window
 
@@ -28,11 +28,11 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Stop generating | composer | dead | fx-bot cannot cancel a turn |
 | Retry / Continue | composer | dead | `resume` |
 | Search this group | header | dead | `group-search` |
-| `New…` (wide and rail) | sidebar | dead | `create-bot`, `create-room` |
-| New chat / Create Bot / Create group chat | palette | dead | `create-bot`, `create-room` |
-| Edit Bot / Group settings | bot panel | dead | `engine-settings-*`, `update-bot` |
+| `New…` (wide and rail) | sidebar | works | `create-bot`, `create-room` (New chat) |
+| New chat / Create Bot / Create group chat | palette | works | `create-bot`, `create-room` |
+| Edit Bot / Group settings | bot panel | works | `update-bot` (name/model/instructions), `update-room` (name/members/admin) |
 | New tab (browser, terminal, files) | bot panel | dead | `browser-*`, `terminal-*`, `workspace-*` |
-| Rename | bot panel | dead | `update-bot`, `update-room` |
+| Rename | bot panel | works | `update-bot`, `update-room` |
 | Bot label and notes | bot panel | dead | `update-bot` |
 | Model picker | bot panel | dead | `bot-models`, `models` |
 | Permission row | bot panel | dead | `computer-permission`, `session-permissions` |
@@ -52,9 +52,16 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 Plain chat: switch group, switch bot, read the group chat or one bot's chat,
 see the tool lines the window draws, type, send, mention a bot, and open the
 bot panel for what fx-bot can fill. The default theme and the locale packs
-still apply. The bot detail shows the bot's name and model as read-only text.
+still apply.
+
+Creating and editing: the sidebar `New…` button and the palette rows open New
+chat, which creates a bot (name, optional model, optional instructions; empty
+model follows `FX_MODEL`) or a group (admin first, then members, optional
+name). The details panel has a rename field (save on blur) and a settings
+entry (gear): the bot form edits name, model and instructions; the group form
+edits name, members (add/remove) and admin, and keeps the Who answers control.
 The group detail shows its members and the reply mode; the reply mode itself
-can be changed there (see below).
+can be changed there (see below). Delete is not served and is not shown.
 
 ## The second layer, removed
 
@@ -67,20 +74,22 @@ strip and the saved-reactions row under a bubble are gone; all of them called
 `toggleReaction`, which fx-bot does not serve. Kept: Reply (quotes into the
 composer) and More (Copy and Download, both local).
 
-**Details panel name and More menu** (`details-drawer.js`): the name is now
-read-only text. The rename field, its save on blur, and the `PanelMenu` "New
-tab" menu (with the side-app items behind it) are removed. The panel header
-keeps only its close button.
+**Details panel name and More menu** (`details-drawer.js`): the name field and
+its save on blur are restored — `update-bot` / `update-room` are served now.
+The `PanelMenu` "New tab" menu (with the side-app items behind it) stays
+removed, because browser, terminal and workspace tabs need backends fx-bot
+does not have.
 
 **Details settings view** (`details-drawer.js`, `bot-settings.js`,
-`group-settings.js`): the settings view that hosted the forms is gone, and with
-it the Bot settings form (`updateBot`). The Group settings form is reduced to
-the one control fx-bot serves: **who answers** — Admin, Everyone or Chain —
+`group-settings.js`): the settings view is restored, reached by the gear
+button (Edit Bot / Group settings). The bot form is reduced to the fields
+fx-bot serves: name, model (text; empty follows `FX_MODEL`) and instructions.
+The group form carries name, members (add a bot, remove a bot) and admin,
+plus the unchanged **who answers** control — Admin, Everyone or Chain —
 posting `POST /api/groups/:name/mode` (`src/web.js`, validated against
-`admin`/`all`/`chain`). The form renders in the group overview where the
-old settings view used to be reached from. Every other field is removed:
-name, notice, avatar, working folder, permission preset, approvals,
-chat background, members editing, schedule and delete.
+`admin`/`all`/`chain`). Every other field stays removed: label, avatar,
+notice, working folder, permission preset, approvals, chat background,
+schedule and delete.
 
 **Shortcuts dialog** (`shortcuts-dialog.js`, `app.js`): the dialog lists only
 the 15 working rows. Removed: Switch Bot / Classic Agent (`switch-surface`),
@@ -117,9 +126,13 @@ conversation ID.
 Before, every group showed **Everyone**: the panel read `room.admin`, which this
 channel does not send, so it fell back to `everyone`.
 After, the panel reads `room.mode` and shows **Admin** for `admin`, **Everyone**
-for `all`, and **Chain** for `chain` — the words the REPL prints. The store is
-unchanged. The segmented control in the group overview writes the same value
-through `POST /api/groups/:name/mode`.
+for `all`, and **Chain** for `chain` — the words the REPL prints. The store now
+persists `chain` as its own value (it was mapped to `all` on write), meaning
+every member in join order, each reading the earlier replies. The segmented
+control in group settings writes the same value through
+`POST /api/groups/:name/mode`. The plain routes `POST /api/bots`,
+`POST /api/bots/:name`, `POST /api/groups` and `POST /api/groups/:name` serve
+the same create/edit outside the window.
 
 ## What was removed, commit by commit
 
