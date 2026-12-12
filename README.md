@@ -68,7 +68,8 @@ Database schema:
 | `group_members` | `group_name`, `bot`, `joined_at`, PK `(group_name, bot)` | Who is in a group. No cap on members. |
 | `memories` | `id`, `bot`, `group_name`, `text`, `tags`, `created_at` | The notes. `group_name` null means private to that bot. |
 | `sessions` | `group_name`, `bot`, `session_id`, `created_at`, PK `(group_name, bot)` | The `wrun_...` id per group+bot. |
-| `messages` | `id`, `group_name`, `author`, `text`, `created_at` | The group log that the tools and `:history` read. |
+| `messages` | `id`, `group_name`, `author`, `text`, `turn_id`, `created_at` | The group log that the tools and `:history` read. `turn_id` groups the rows of one turn. |
+| `group_tool_calls` | `id`, `group_name`, `bot`, `turn_id`, `name`, `args`, `ok`, `created_at` | One row per tool call: the name, the arguments cut at 1000 chars, and `ok`. Never a result. |
 
 The column is `group_name`, not `group`, because `group` is a SQL keyword.
 
@@ -175,7 +176,36 @@ change or a new bot is not, and those tools say `idempotent: false`.
 - A new bot starts with no model, so it follows `FX_MODEL`. `manage_bot` with
   `model` gives it its own. `model: null` clears it again.
 - Reply mode: `admin` means one bot answers (the admin). `all` means every
-  member answers, but only after you type `yes`.
+  member answers, one after another, but only after you type `yes`. `chain` is
+  another name for `all`; the tables always hold `all`, and `:groups` and
+  `:list` show `all`.
+- In `all` mode the turn is sequential. The admin answers first, then the other
+  members by join order. Every bot of the turn shares one turn id (`turn_id` in
+  `messages` and in `group_tool_calls`), so a bot can see the bots before it in
+  the same turn.
+
+## What a bot sees in a turn
+
+In `all` mode a bot gets one short block at the top of its prompt. It holds only
+what the bots before it in the same turn replied and called: a reply cut at 2000
+chars, and one line per tool call with the name, the arguments cut at 300 chars
+and `ok` or `refused`.
+
+The bots before it do not get its reply, a bot that runs first gets no block,
+and a tool result never goes into the block: no file contents, no web page text,
+no error text. Each bot still reads its own tool results as usual.
+
+```
+[group lab, turn t1a2b3c4, you are 2 of 2]
+Earlier in this turn:
+- chief: plan.md is written. coder, check the login page.
+  called write_file({"path":"plan.md","content":"# Plan\n"}) -> ok
+  called read_file({"path":"../secret"}) -> refused
+```
+
+Then one blank line, then your message exactly as you typed it. The whole block
+stops at 4 KiB: it keeps the latest bots' entries and adds `(earlier entries
+cut)` when something had to go.
 
 ## Safety
 
@@ -207,13 +237,13 @@ separate, narrow tool.
 | `:groups` | The groups, their admin, reply mode and members. |
 | `:post <group> <message>` | Send to the group: the admin, or every member after `yes` in `all` mode. |
 | `:post <group> <bot> <message>` | Send straight to one bot's session. |
-| `:history <group> <bot>` | Print the stored conversation for that session. |
+| `:history <group> <bot>` | Print the stored conversation, then one short line per tool call. |
 | `:memory <bot> [query]` | The bot's notes plus the notes shared with its group. |
 | `:newbot <name>` | Create a bot with default instructions and no model. |
 | `:newgroup <name>` | Create a group with the last bot as admin. |
 | `:add <group> <bot>` | Add a bot to a group. No cap on members. |
 | `:remove <group> <bot>` | Remove a bot from a group. |
-| `:mode <group> admin\|all` | Change the group reply mode. |
+| `:mode <group> admin\|all\|chain` | Change the group reply mode. `chain` is the same as `all`. |
 | `:admin <group> <bot>` | Make a member the group admin. |
 | `:rmbot <bot>` | Delete a bot, after `yes`. |
 | `:rmgroup <group>` | Delete a group and its log, after `yes`. |
@@ -300,8 +330,11 @@ What it prints:
 - One `body` line: the request JSON without the API key, with each tool cut to
   its name. Long bodies stop after 6000 characters.
 - One `event` line per turn event, in order: `turn_start` (with the bot and its
-  model), `text_delta`, `reasoning_delta`, `tool_start`, `tool_end`, `turn_end`
-  with its stop reason, bot and model, and `error` when a turn fails.
+  model), `tool_start`, `tool_end`, `turn_end` with its stop reason, bot and
+  model, and `error` when a turn fails.
+- One `text_delta count=... chars=...` line per turn, and the same for
+  `reasoning_delta`. The streamed text is counted, not printed token by token,
+  so a 5000 character answer adds one line, not a thousand.
 - One `memory` line when `remember` or `recall` runs, with the bot, the group
   and the size or the count.
 - One `bot` line when `manage_bot` creates or updates a bot.
@@ -333,7 +366,9 @@ The tests call no model and use no package beyond Node. They check `FX_HOME`
 and `FX_WORK_DIR` resolution, the SQLite session index across a reopen, the
 message log, bots, groups, members and memories in SQL, the seed once only,
 admin enforcement for every group action, the user's own team commands, the
-reply-mode rule, the ten tools with a fake context, every path refusal, the file size limits, the web host
+reply order, the chain turn with a stub prompt, the turn block and its 4 KiB
+cut, the `turn_id` migration of an old database, the reply-mode rule, the ten
+tools with a fake context, every path refusal, the file size limits, the web host
 guard before and after a redirect and by DNS answer, the numeric IP forms, and
 that the debug logger writes nothing when `FX_DEBUG` is unset.
 
@@ -344,7 +379,9 @@ src/home.js        resolves FX_HOME and sets FX_SESSIONS_DIR
 src/data.js        SQLite: bots, groups, members, sessions, messages, memories
 src/seed.js        the first-run team, written only when there is no bot
 src/team.js        the model and session options for one turn
-src/reply.js       which bots answer, and the "all" question
+src/reply.js       which bots answer, in what order, and the "all" question
+src/context.js     the turn context block a bot gets at the top of its prompt
+src/turn.js        runs a chain turn: one turn id, the bots one after another
 src/durability.js  the one function to swap for a Postgres Workflow World
 src/workdir.js     FX_WORK_DIR and the path guard for every file tool
 src/web.js         the host guard, HTML to text, and the capped GET
