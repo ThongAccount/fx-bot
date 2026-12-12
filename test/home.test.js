@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { access, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, parse, resolve } from 'node:path'
+import { join, parse, resolve, sep } from 'node:path'
 
 import { prepareFxHome, resolveFxHome } from '../src/home.js'
 
@@ -25,7 +25,7 @@ test('FX_HOME refuses a relative path, the root folder and the home folder', () 
   assert.throws(() => resolveFxHome({ env: { FX_HOME: join('relative', 'path') }, home }), /absolute path/)
   assert.throws(() => resolveFxHome({ env: { FX_HOME: parse(home).root }, home }), /root folder/)
   assert.throws(() => resolveFxHome({ env: { FX_HOME: home }, home }), /home folder/)
-  assert.throws(() => resolveFxHome({ env: { FX_HOME: `${home}/` }, home }), /home folder/)
+  assert.throws(() => resolveFxHome({ env: { FX_HOME: home + sep }, home }), /home folder/)
 })
 
 test('prepareFxHome creates the folders and sets FX_SESSIONS_DIR', async (t) => {
