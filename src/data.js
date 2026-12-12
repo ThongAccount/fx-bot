@@ -148,6 +148,24 @@ export function openData({ file }) {
 
   const insertMember = db.prepare('INSERT OR IGNORE INTO group_members (group_name, bot, joined_at) VALUES (?, ?, ?)')
   const deleteMember = db.prepare('DELETE FROM group_members WHERE group_name = ? AND bot = ?')
+
+  const dropBot = db.prepare('DELETE FROM bots WHERE name = ?')
+  const dropBotMembers = db.prepare('DELETE FROM group_members WHERE bot = ?')
+  const dropBotSessions = db.prepare('DELETE FROM sessions WHERE bot = ?')
+  const dropBotMemories = db.prepare('DELETE FROM memories WHERE bot = ?')
+  const countBotGroups = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE bot = ?')
+  const countBotSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE bot = ?')
+  const countBotMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE bot = ?')
+
+  const dropGroup = db.prepare('DELETE FROM groups WHERE name = ?')
+  const dropGroupMembers = db.prepare('DELETE FROM group_members WHERE group_name = ?')
+  const dropGroupSessions = db.prepare('DELETE FROM sessions WHERE group_name = ?')
+  const dropGroupMessages = db.prepare('DELETE FROM messages WHERE group_name = ?')
+  const dropGroupMemories = db.prepare('DELETE FROM memories WHERE group_name = ?')
+  const countGroupMembers = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE group_name = ?')
+  const countGroupSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE group_name = ?')
+  const countGroupMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ?')
+  const countGroupMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE group_name = ?')
   const readMember = db.prepare('SELECT joined_at FROM group_members WHERE group_name = ? AND bot = ?')
   const readMembers = db.prepare('SELECT bot, joined_at FROM group_members WHERE group_name = ? ORDER BY bot')
   const readGroupsForBot = db.prepare('SELECT group_name FROM group_members WHERE bot = ? ORDER BY group_name')
@@ -288,6 +306,50 @@ export function openData({ file }) {
 
     isMember(group, bot) {
       return readMember.get(group, bot) !== undefined
+    },
+
+    /** What a bot delete removes, so the REPL can print it first. */
+    botFootprint(name) {
+      assertName(name, 'bot')
+      if (!readBot.get(name)) throw new Error(`no such bot "${name}"`)
+      return {
+        groups: Number(countBotGroups.get(name).n),
+        sessions: Number(countBotSessions.get(name).n),
+        notes: Number(countBotMemories.get(name).n),
+      }
+    },
+
+    deleteBot(name) {
+      assertName(name, 'bot')
+      const footprint = data.botFootprint(name)
+      dropBotMembers.run(name)
+      dropBotSessions.run(name)
+      dropBotMemories.run(name)
+      dropBot.run(name)
+      return footprint
+    },
+
+    /** What a group delete removes: its rows, its sessions and its log. */
+    groupFootprint(name) {
+      assertName(name, 'group')
+      if (!readGroup.get(name)) throw new Error(`no such group "${name}"`)
+      return {
+        members: Number(countGroupMembers.get(name).n),
+        sessions: Number(countGroupSessions.get(name).n),
+        messages: Number(countGroupMessages.get(name).n),
+        notes: Number(countGroupMemories.get(name).n),
+      }
+    },
+
+    deleteGroup(name) {
+      assertName(name, 'group')
+      const footprint = data.groupFootprint(name)
+      dropGroupMembers.run(name)
+      dropGroupSessions.run(name)
+      dropGroupMessages.run(name)
+      dropGroupMemories.run(name)
+      dropGroup.run(name)
+      return footprint
     },
 
     listMembers(group) {
