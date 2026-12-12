@@ -308,11 +308,16 @@ test('GET /api/bots/<b> returns the model, instructions, groups and notes', asyn
   }
 })
 
-test('GET / serves the page and the two files, and an unknown path is a 404', async () => {
+test('GET / serves the built window, /simple serves the plain page, and an unknown path is a 404', async () => {
   const { app, close } = setup()
   try {
     await withServer(app, async (base) => {
-      const page = await fetch(`${base}/`)
+      const built = await fetch(`${base}/`)
+      assert.equal(built.status, 200)
+      assert.match(built.headers.get('content-type'), /text\/html/)
+      assert.match(await built.text(), /<div id="root">/)
+
+      const page = await fetch(`${base}/simple`)
       assert.equal(page.status, 200)
       assert.match(page.headers.get('content-type'), /text\/html/)
       const html = await page.text()
