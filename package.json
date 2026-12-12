@@ -10,9 +10,40 @@
   "scripts": {
     "start": "node src/index.js",
     "web": "node src/web.js",
+    "build:web": "node scripts/build-web.mjs",
     "test": "node --test"
   },
   "dependencies": {
     "libfx": "0.0.20"
+  },
+  "devDependencies": {
+    "@dagrejs/dagre": "3.1.4",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "@xyflow/react": "12.12.1",
+    "esbuild": "0.28.2",
+    "hast-util-to-jsx-runtime": "2.3.7",
+    "highlight.js": "11.12.0",
+    "html-url-attributes": "3.0.1",
+    "jsonrepair": "3.15.0",
+    "katex": "0.19.1",
+    "mafs": "0.21.0",
+    "maplibre-gl": "6.18.0",
+    "micromark": "4.0.3",
+    "micromark-core-commonmark": "2.0.4",
+    "micromark-util-character": "2.1.1",
+    "micromark-util-classify-character": "2.0.1",
+    "micromark-util-symbol": "2.0.1",
+    "qrcode-generator": "2.0.4",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "remark-parse": "11.0.0",
+    "remark-rehype": "11.1.2",
+    "unified": "11.0.5",
+    "unist-util-visit": "5.2.0",
+    "vfile": "6.0.3",
+    "vite": "8.3.4"
   }
 }

@@ -3,3 +3,9 @@ node_modules/
 
 # Existing ignore rule from the initial commit.
 /DeepSeek-Bot/
+
+# Vendored interface build output and scratch checkout.
+web/dist/
+.dsbot-src/
+web-shot*.png
+shot-*.png
