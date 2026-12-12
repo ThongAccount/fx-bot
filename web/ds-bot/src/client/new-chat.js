@@ -17,6 +17,8 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   // A new group chat picks its admin first, then the other members.
   const [admin, setAdmin] = useState(null)
   const [message, setMessage] = useState('')
+  const [groupName, setGroupName] = useState('')
+  const [groupNameError, setGroupNameError] = useState('')
   // A long paste waits here as a card; it goes with the message whole.
   const [pasted, setPasted] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -92,9 +94,15 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
   // else the admin opens by asking what the group is for.
   const makeGroup = async () => {
     if (admin === null || picked.length === 0) return
+    const typedName = groupName.trim()
+    if (typedName !== '') {
+      if (!/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(typedName)) { setGroupNameError(t('A group name is 1-32 letters, digits, _ or -, and starts with a letter or digit')); return }
+      if ((roster.rooms ?? []).some(room => room.name.toLowerCase() === typedName.toLowerCase())) { setGroupNameError(t('A group named {name} already exists', { name: typedName })); return }
+    }
+    setGroupNameError('')
     const draftSend = pendingSend.current
     const text = draftText().trim()
-    const room = await roomFor([admin, ...picked], { admin, ...(sectionId ? { sectionId } : {}), ...(text ? {} : { greet: true }) })
+    const room = await roomFor([admin, ...picked], { admin, ...(typedName ? { name: typedName } : {}), ...(sectionId ? { sectionId } : {}), ...(text ? {} : { greet: true }) })
     if (text && !await send(room.id, text, draftSend)) return
     actions.openSession(room.id)
     close()
@@ -210,6 +218,16 @@ export function NewChat({ mode, sectionId = null, paneLeft, roster, actions }) {
             option.bot ? h(BotMark, { bot: option.bot, size: 22 }) : h('span', { className: 'bt-option-icon' }, option.icon),
             h('span', { className: 'bt-option-label' }, option.label),
             option.hint && index === active ? h('span', { className: 'bt-option-hint' }, option.hint) : null))))),
+      group && admin !== null && picked.length > 0 ? h('div', { className: 'bt-nc-compose' },
+        h('label', { className: 'bt-field' },
+          h('span', { className: 'bt-field-label' }, t('Group name')),
+          h('input', {
+            className: 'bt-input', value: groupName, maxLength: 32, 'aria-label': t('Group name'),
+            placeholder: t('Name after members'),
+            onChange: event => { setGroupName(event.target.value); setGroupNameError('') },
+            onKeyDown: (event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void createGroup() } },
+          }),
+          groupNameError ? h('span', { className: 'bt-note bt-danger' }, groupNameError) : null)) : null,
       h('div', { className: 'bt-nc-spacer' }),
       error ? h('div', { className: 'bt-error' }, error) : null,
       h('div', { className: 'bt-nc-compose' },

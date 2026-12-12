@@ -1,7 +1,7 @@
 import { createElement as h, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { PlusIcon, ChevronRightIcon } from './icons.js'
-import { AdminStar, BotAvatar } from './mark.js'
+import { AdminStar, BotAvatar, BotMark } from './mark.js'
 import { Card, Row, InlineText, SwitchRow } from './bot-settings.js'
 import { Segmented } from './motion.js'
 import { t } from './i18n.js'
@@ -64,9 +64,14 @@ export function GroupTodos({ room, actions }) {
 // The one group setting fx-bot serves: who answers (POST /api/groups/:name/mode).
 // Everything else the old form edited (name, notice, folder, members, permission,
 // approvals) needs an endpoint fx-bot does not have (docs/web-ui-status.md).
-export function GroupSettingsForm({ room, roster, run }) {
+export function GroupSettingsForm({ room, roster, actions, run }) {
   const readOnly = Boolean(roster?.readOnly)
   const mode = shownMode(room)
+  const [adding, setAdding] = useState(false)
+  const members = room.members.map(id => roster.byId[id]).filter(Boolean)
+  const outside = (roster.bots ?? []).filter(bot => !room.members.includes(bot.id))
+  const admin = roster.byId[room.admin]
+  const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch)))
   const setMode = (next) => {
     if (readOnly || mode === next) return
     void run(fetch(`api/groups/${encodeURIComponent(room.name)}/mode`, {
@@ -79,12 +84,41 @@ export function GroupSettingsForm({ room, roster, run }) {
     }))
   }
   return h('div', { className: 'bt-bs' },
+    h(Card, { title: t('Profile') },
+      h(Row, { label: t('Name') },
+        h(InlineText, { label: t('Group name'), value: room.name, placeholder: t('Name after members'), maxLength: 32, disabled: readOnly, required: true, onSave: name => update({ name }) }))),
     h(Card, { title: t('Who answers') },
       h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
         h(Segmented, { label: t('Who answers'), value: mode }, ROOM_MODES.map(([id, label]) => h('button', {
           key: id, type: 'button', 'aria-pressed': mode === id, disabled: readOnly,
           onClick: () => setMode(id),
-        }, t(label)))))))
+        }, t(label)))))),
+    h(Card, { title: t('Members · {count}', { count: members.length }) },
+      members.map((member) => {
+        const leads = room.admin === member.id
+        return h('div', { key: member.id, className: 'bt-set-row bt-bs-row bt-gs-member' },
+          h('span', { className: 'bt-gs-who', title: t("Open {name}'s chat", { name: member.name }) },
+            h(BotAvatar, { bot: member, size: 26, main: isMainOf(roster, member.id), admin: leads, live: false }),
+            h('span', { className: 'bt-row-title' }, member.name),
+            leads ? h('span', { className: 'bt-tag' }, t('Admin')) : null),
+          leads
+            ? h('button', { type: 'button', className: 'bt-mini', disabled: true, title: t('Current admin') }, t('Admin'))
+            : h('button', { type: 'button', className: 'bt-mini', disabled: readOnly, onClick: () => update({ admin: member.id }) }, t('Make admin')),
+          members.length > 1 ? h('button', { type: 'button', className: 'bt-x', disabled: readOnly || leads, 'aria-label': t('Remove {name} from the group', { name: member.name }), title: leads ? t('Make another bot admin first') : t('Remove from group'), onClick: () => update({ remove: [member.id] }) }, '×') : null)
+      }),
+      adding && !readOnly
+        ? [...outside.map(bot => h('button', { key: bot.id, type: 'button', className: 'bt-set-row bt-bs-row bt-gs-pick', onClick: () => { setAdding(false); void update({ add: [bot.id] }) } },
+            h(BotMark, { bot, size: 22 }),
+            h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, bot.name)),
+            h('span', { className: 'bt-set-hint' }, t('Add')))),
+          h('button', { key: 'cancel', type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', onClick: () => setAdding(false) }, t('Cancel'))]
+        : outside.length > 0
+          ? h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-gs-add', disabled: readOnly, onClick: () => { if (!readOnly) setAdding(true) } }, h(PlusIcon), t('Add member'))
+          : null,
+      h('div', { className: 'bt-set-row bt-gs-note' }, h('span', { className: 'bt-set-hint' },
+        members.length < 2 ? t('Add a Bot first: a group chat needs at least two.')
+          : admin ? t('As admin, {name} can assign work to members, change group settings, and post here.', { name: admin.name })
+            : t('No admin yet.')))))
 }
 
 // A new group chat from Settings: its admin first, then the other members, then a name

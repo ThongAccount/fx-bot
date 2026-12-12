@@ -3,7 +3,7 @@ import { paintCss } from './inks.js'
 import { CHARACTERS, PICKER_SHAPES, CHARACTER_COLORS, SHAPES, hasShape, shapeOf, bodyOf, maskBox, holes, nextMarkSerial } from './characters.js'
 import { isMainOf } from './sources.js'
 import { PencilIcon, ChevronRightIcon } from './icons.js'
-import { lookOf, BotMark } from './mark.js'
+import { lookOf, BotMark, BotAvatar } from './mark.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { AgentPresetMenu, useAgentPresets } from './agent-preset-menu.js'
 import { presetHint, presetState, presetUpdate } from './agent-preset.js'
@@ -214,136 +214,21 @@ export function deleteConsequences(bot, roster) {
 // sidebar place, and copies.
 export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
   const readOnly = Boolean(roster?.readOnly)
-  const [editing, setEditing] = useState(false)
-  const [editorShown, editorLeaving] = useLinger(editing && !readOnly, 120)
-  const [confirming, setConfirming] = useState(false)
-  const { presets, dsBotDefault, error: presetError, refresh: refreshPresets } = useAgentPresets(actions)
-  const [savingPreset, setSavingPreset] = useState(false)
-  const [savingCodeMode, setSavingCodeMode] = useState(false)
-  const closeEditor = useCallback(() => setEditing(false), [])
-  useEffect(() => {
-    if (!confirming) return undefined
-    const timer = setTimeout(() => setConfirming(false), 4000)
-    return () => clearTimeout(timer)
-  }, [confirming])
-  const isMainBot = isMainOf(roster, bot.id)
-  const onlyMain = isMainBot && (roster.mainBotIds ?? []).length === 1
-  const isTile = roster.mainBotId === bot.id
-  const inGroup = (roster.rooms ?? []).some(room => room.members?.includes(bot.id))
-  const privateHint = t('Other Bots cannot read its folder, memory or chats, and you approve what it shares with them.')
-  const privacyHint = bot.private === true ? privateHint : isMainBot ? t('A Main Bot cannot be private.') : inGroup ? t('Leave its group chats before making it private.') : !bot.workDir ? t('Choose a working folder of its own first.') : bot.extraDirs?.length ? t('Remove its extra folders first.') : privateHint
   const save = patch => (readOnly ? undefined : run(actions.updateBot(bot.id, patch)))
-  // The Agent preset saves on its own, and the picker waits for it: two preset
-  // saves in a row could land out of order.
-  const savePreset = (id) => {
-    if (readOnly) return
-    const next = presetUpdate(id, bot.agentPreset)
-    if (next === undefined || savingPreset) return
-    setSavingPreset(true)
-    void Promise.resolve(run(actions.updateBot(bot.id, { agentPreset: next }))).finally(() => setSavingPreset(false))
-  }
-  const saveCodeMode = (next) => {
-    if (readOnly || savingCodeMode) return
-    setSavingCodeMode(true)
-    void Promise.resolve(save({ codeMode: next })).finally(() => setSavingCodeMode(false))
-  }
-  const duplicate = () => (readOnly ? undefined : run(actions.duplicateBot(bot.id).then(copy => actions.openSession(copy.id))))
-  const remove = () => { if (readOnly) return; if (confirming) void run(actions.deleteBot(bot.id)); else setConfirming(true) }
-  const modelNote = modelHint(bot, roster)
-  // DSH settings can change the model list at any time; the hint should match it.
-  useEffect(() => { void actions.refreshModels?.() }, [bot.id])
+  const isMainBot = isMainOf(roster, bot.id)
   return h('div', { className: 'bt-bs' },
     h('div', { className: 'bt-bs-hero' },
-      h('div', { className: 'bt-avatar-anchor' },
-        h('button', { type: 'button', className: 'bt-avatar-trigger', disabled: readOnly, 'aria-label': t('Edit Bot avatar'), 'aria-expanded': editing && !readOnly, onClick: () => { if (!readOnly) setEditing(value => !value) } },
-          h(BotMark, { bot, size: 64, live: true }),
-          h('span', { className: 'bt-avatar-pencil', 'aria-hidden': true }, h(PencilIcon))),
-        editorShown ? h(AvatarEditor, { bot, actions, run, onClose: closeEditor, leaving: editorLeaving }) : null),
+      h(BotAvatar, { bot, size: 64, live: true }),
       h('div', { className: 'bt-bs-who' },
         h('span', { className: 'bt-bs-name' }, bot.name),
-        h('span', { className: 'bt-bs-sub' }, [bot.role, isMainBot ? t('Main Bot') : ''].filter(Boolean).join(' · ') || t('Bot')))),
+        h('span', { className: 'bt-bs-sub' }, isMainBot ? t('Main Bot') : t('Bot')))),
     h(Card, { title: t('Profile') },
-      h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'Bob', required: true, maxLength: 40, disabled: readOnly, onSave: name => save({ name }) })),
-      h(Row, { label: t('Label') }, h(InlineText, { label: t('Label'), value: bot.role, placeholder: t('Research, admin…'), maxLength: 24, disabled: readOnly, onSave: role => save({ role }) }))),
-    h(RunModeCard, { bot, roster, actions, run, Card, disabled: readOnly, hint: modelNote, drawer }),
-    !botEngineOf(bot) ? h(Card, { title: t('Agent preset') },
-      h('div', { className: 'bt-set-row bt-bs-row' },
-        h('span', { className: 'bt-set-copy' },
-          h('span', { className: 'bt-bs-label' }, t('Agent preset')),
-          h('span', {
-            className: 'bt-set-hint',
-            'data-error': (presetError || presetState(bot.agentPreset, presets, dsBotDefault).error) || undefined,
-            role: (presetError || presetState(bot.agentPreset, presets, dsBotDefault).error) ? 'alert' : undefined,
-          }, presetHint(bot, presets, presetError, dsBotDefault))),
-        h(AgentPresetMenu, {
-          value: bot.agentPreset, presets, dsBotDefault, error: presetError, onRefresh: refreshPresets,
-          disabled: readOnly || savingPreset, onPick: savePreset,
-        }))) : null,
-    !botEngineOf(bot) ? h(Card, { title: t('Code mode') },
-      h('div', { className: 'bt-set-row bt-bs-row' },
-        h('span', { className: 'bt-set-copy' },
-          h('span', { className: 'bt-bs-label' }, t('Code mode')),
-          h('span', { className: 'bt-set-hint' }, codeModeHint(bot.codeMode))),
-        h(CodeModeMenu, {
-          value: bot.codeMode,
-          disabled: readOnly || savingCodeMode,
-          onPick: saveCodeMode,
-        }))) : null,
-    h(BotConnectors, { bot, roster, actions, run, Card, disabled: readOnly }),
-    h(Card, { title: t('Working folder') },
-      h(WorkingFolders, {
-        workDir: bot.workDir,
-        extraDirs: bot.extraDirs,
-        multiple: bot.private !== true,
-        actions,
-        run,
-        disabled: readOnly,
-        onChange: patch => save(patch),
-      })),
-    h(ApprovalSettings, { target: bot, roster, Card }),
-    h(Card, { title: t('Privacy') },
-      h(SwitchRow, {
-        label: t('Private'),
-        hint: privacyHint,
-        on: bot.private === true,
-        disabled: readOnly || (bot.private !== true && (isMainBot || inGroup || !bot.workDir || bot.extraDirs?.length > 0)),
-        onChange: value => save({ private: value }),
-      })),
+      h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'chief', required: true, maxLength: 32, disabled: readOnly, onSave: name => save({ name }) })),
+      h(Row, { label: t('Model'), hint: t('Leave it empty to follow the default model.') },
+        h(InlineText, { label: t('Model'), value: bot.ownModel ?? '', placeholder: t('the group default'), maxLength: 120, disabled: readOnly, onSave: model => save({ model: model === '' ? null : model }) }))),
     h(Card, { title: t('Instructions') },
       h(Row, { label: t('What this Bot does'), stack: true },
-        h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t('What this Bot is responsible for…'), onSave: instructions => save({ instructions }) }))),
-    h(BotCapabilitiesCard, { bot, roster, actions, run, Card, disabled: readOnly }),
-    h(BotComputerCard, { bot, roster, actions, run, Card, Row, disabled: readOnly }),
-    roster.memory === false ? null : h(MemoryCard, { bot, actions }),
-    h(BotSchedules, { bot, roster, actions }),
-    h(Card, null,
-      onlyMain
-        ? h('div', { className: 'bt-set-row bt-bs-row' },
-            h('span', { className: 'bt-set-copy' },
-              h('span', { className: 'bt-bs-label' }, t('Main Bot')),
-              h('span', { className: 'bt-set-hint' }, t('The only Main Bot. To hand the role to another Bot, use Main Bot on the Bots page.'))),
-            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => actions.openSettings('bots') }, t('Change')))
-        : h(SwitchRow, {
-          label: t('Main Bot'),
-          hint: bot.private === true ? t('A private Bot cannot be a Main Bot.') : t('Can create and change Bots, and runs every group chat.'),
-          on: isMainBot,
-          disabled: readOnly || bot.private === true,
-          onChange: on => run(actions.setMain(bot.id, on)),
-        })),
-    // The Main Bot tile is always first and always shown, like in the context menu.
-    h(ChatBackgroundSection, { owner: bot, ownerKind: 'bot', actions, run, Section: Card, disabled: readOnly }),
-    isTile ? null : h(Card, { title: t('Sidebar') },
-      h(SwitchRow, { label: t('Pin'), on: bot.pinned === true, disabled: readOnly, onChange: pinned => run(actions.setFlags(bot.id, { pinned })) }),
-      isMainBot ? null : h(SwitchRow, { label: t('Hide from sidebar'), hint: t('Search still finds it.'), on: bot.hidden === true, disabled: readOnly, onChange: hidden => run(actions.setFlags(bot.id, { hidden })) })),
-    h(Card, { title: t('Manage') },
-      bot.private === true ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row', disabled: readOnly, onClick: duplicate },
-        h('span', { className: 'bt-set-copy' }, h('span', { className: 'bt-bs-label' }, t('Duplicate')), h('span', { className: 'bt-set-hint' }, t('A copy with the same job and model, and fresh memory.'))),
-        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon))),
-      isMainBot ? null : h('button', { type: 'button', className: 'bt-set-row bt-bs-row bt-bs-danger', disabled: readOnly, 'data-confirm': confirming || undefined, onClick: remove },
-        h('span', { className: 'bt-set-copy' },
-          h('span', { className: 'bt-bs-label' }, confirming ? t('Delete {name}?', { name: bot.name }) : t('Delete Bot')),
-          confirming ? h('span', { className: 'bt-set-hint' }, [t('Click again to delete. Its chats are archived.'), ...deleteConsequences(bot, roster)].join(' ')) : null),
-        h('span', { className: 'bt-chevron' }, h(ChevronRightIcon)))))
+        h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t('What this Bot is responsible for\u2026'), onSave: instructions => save({ instructions }) }))))
 }
 
 export const BOT_SETTINGS_CSS = `

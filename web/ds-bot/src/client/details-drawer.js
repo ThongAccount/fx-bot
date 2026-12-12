@@ -6,7 +6,7 @@ import { botPendingOf, dmMarkState, lastTurnFailed, latestTurnOf, useBotApproval
 import { GlobeIcon, Favicon } from './browser-menu.js'
 import { sideAppsVersion, subscribeSideApps } from './side-apps.js'
 import { browserPaneMode } from './browser-plugin-mode.js'
-import { InlineText } from './bot-settings.js'
+import { InlineText, BotSettingsForm } from './bot-settings.js'
 import { GroupSettingsForm, roomSubtitle } from './group-settings.js'
 import { ModelMenu, modelOf } from './model-menu.js'
 import { WorkingFolders } from './folder-menu.js'
@@ -20,6 +20,7 @@ import { TaskBoard } from './task-board.js'
 import { GroupDelegations } from './group-delegations.js'
 import { BotConnectors } from './connectors.js'
 import { ComputerView } from './computer.js'
+import { useEscape } from './overlay-hooks.js'
 import { t } from './i18n.js'
 
 const TAB_LABELS = { details: 'Details', tasks: 'Tasks', browser: 'Browser', computer: 'Computer' }
@@ -204,7 +205,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer }) {
   ]
 }
 
-export function DetailsDrawer({ sessionId, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, extraMenuItems = [], onSelectSideApp = null, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
   useSyncExternalStore(subscribeSideApps, sideAppsVersion, sideAppsVersion)
   const owner = roster.byId[sessionId]
   const part = owner ? currentPart(owner) : sessionId
@@ -215,6 +216,13 @@ export function DetailsDrawer({ sessionId, startTab, hasStrip, extraMenuItems = 
       : 'details',
   )
   const room = roster.roomsById[sessionId]
+  // The info pane swaps its overview for the Bot or group settings view in place.
+  const [view, setView] = useState(startTab === 'settings' && (owner || room) ? 'settings' : 'overview')
+  const [editing, setEditing] = useState(Boolean(startRenaming && (owner || room)))
+  const [draftName, setDraftName] = useState(owner?.name ?? room?.name ?? '')
+  const cancellingRename = useRef(false)
+  const cancelRename = () => { cancellingRename.current = true; setEditing(false) }
+  useEscape(cancelRename, editing)
   const [error, setError] = useState('')
   const bot = owner
   // Only Details: the Browser and Computer tabs need DS Bot's own backends
@@ -222,9 +230,11 @@ export function DetailsDrawer({ sessionId, startTab, hasStrip, extraMenuItems = 
   const tabs = ['details']
   const activeTab = tabs.includes(tab) ? tab : 'details'
   const glide = useGlide(`${activeTab}:${tabs.join(',')}`, { axis: 'both', syncKey: tabs.map(key => t(TAB_LABELS[key])).join(',') })
-  // A new tab clears from a blur. The first view arrives with the panel.
-  const last = useRef({ tab: activeTab, move: undefined })
-  if (last.current.tab !== activeTab) last.current = { tab: activeTab, move: 'tab' }
+  // The settings view comes in from the right and the overview back from the left; a
+  // new tab clears from a blur. The first view arrives with the panel.
+  const last = useRef({ view, tab: activeTab, move: undefined })
+  if (last.current.view !== view) last.current = { view, tab: activeTab, move: view === 'settings' ? 'in' : 'out' }
+  else if (last.current.tab !== activeTab) last.current = { tab: activeTab, move: 'tab' }
   const move = last.current.move
   const side = move === 'tab' ? undefined : move
   const close = () => actions.closeOverlay()
@@ -249,20 +259,52 @@ export function DetailsDrawer({ sessionId, startTab, hasStrip, extraMenuItems = 
     .then(() => { setError(''); return true })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
   const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
+  if ((bot || room) && view === 'settings') {
+    return [
+      h('div', { key: 'head', className: 'bt-subhead', 'data-move': move, 'data-window-drag': !hasStrip || undefined },
+        h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Back to details'), onClick: () => setView('overview') }, h(ChevronLeftIcon)),
+        h('span', { className: 'bt-subhead-title' }, bot ? t('Settings') : t('Group settings')),
+        hasStrip ? null : h('button', { type: 'button', className: 'bt-icon-btn', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon))),
+      h('div', { key: 'set-body', className: 'bt-drawer-body bt-set-body', 'data-move': move }, errorLine,
+        bot ? h(BotSettingsForm, { key: bot.id, bot, roster, actions, run, drawer: true }) : h(GroupSettingsForm, { room, roster, actions, run })),
+    ]
+  }
   const top = h('div', { className: 'bt-drawer-top', 'data-move': side, 'data-window-drag': !hasStrip || undefined },
+    bot || room ? h('button', { type: 'button', className: 'bt-round', 'aria-label': bot ? t('Edit Bot') : t('Group settings'), title: bot ? t('Edit Bot') : t('Group settings'), 'data-info-row': 'settings', onClick: () => setView('settings') }, h(GearIcon)) : null,
     hasStrip ? null : h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Close details'), onClick: close }, h(CloseIcon)))
   if (!bot && !room) {
     return [h(Fragment, { key: 'top' }, top),
       h('div', { key: 'body', className: 'bt-drawer-body' }, h('div', { className: 'bt-muted' }, t('This conversation is not part of your Bot team.')))]
+  }
+  const current = bot?.name ?? room.name
+  const saveName = async () => {
+    if (cancellingRename.current) { cancellingRename.current = false; return }
+    setEditing(false)
+    const next = draftName.trim()
+    if (next === '' || next === current) return
+    if (bot) await run(actions.updateBot(bot.id, { name: next }))
+    if (room) await run(actions.updateRoom(room.id, { name: next }))
   }
   const subtitle = bot ? undefined : roomSubtitle(room, roster)
   return [h(Fragment, { key: 'top' }, top),
     h('div', { key: 'id', className: 'bt-drawer-id', 'data-move': side },
       bot ? h(BotAvatar, { bot, size: 64, state: botMarkState, main: isMainBot, badge: false, gaze: true, pokeable: true })
         : h(MemberPile, { room, roster }),
-      h('span', { className: 'bt-drawer-name' }, bot?.name ?? room.name),
-      // The name, the label and the notes are read-only here: fx-bot serves no update
-      // endpoint for the window (docs/web-ui-status.md).
+      editing
+        ? h('input', {
+            className: 'bt-drawer-name-input', autoFocus: true, value: draftName, 'aria-label': bot ? t('Bot name') : t('Group name'),
+            onChange: event => setDraftName(event.target.value), onBlur: saveName,
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && !event.nativeEvent?.isComposing && event.keyCode !== 229) void saveName()
+              if (event.key === 'Escape' && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
+                event.preventDefault?.()
+                event.stopPropagation?.()
+                event.nativeEvent?.stopPropagation?.()
+                cancelRename()
+              }
+            },
+          })
+        : h('button', { type: 'button', className: 'bt-drawer-name', 'aria-label': t('Rename {name}', { name: current }), title: t('Rename'), onClick: () => { cancellingRename.current = false; setDraftName(current); setEditing(true) } }, current),
       bot ? null : subtitle ? h('span', { className: 'bt-drawer-role' }, subtitle) : null),
     tabs.length > 1 ? h('div', { key: 'tabs', ref: glide.box, className: 'bt-tabs', role: 'tablist', 'data-move': side },
       h('span', { ref: glide.thumb, className: 'bt-thumb', 'aria-hidden': true }),
@@ -271,7 +313,6 @@ export function DetailsDrawer({ sessionId, startTab, hasStrip, extraMenuItems = 
     h('div', { key: `body:${activeTab}`, className: 'bt-drawer-body', 'data-move': move },
       errorLine,
       room && activeTab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, useComputer }) : null,
-      room && activeTab === 'details' ? h(GroupSettingsForm, { key: 'reply-mode', room, roster, run }) : null,
       bot && activeTab === 'details' ? [
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
