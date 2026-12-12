@@ -14,11 +14,15 @@ import {
   setMode,
 } from '../src/manage.js'
 
+const rmOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-manage-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const data = openData({ file: join(dir, 'bot', 'bot.db') })
+  // Close first, remove last: after hooks run in the order they are added,
+  // and Windows cannot delete a folder while its database is open.
   t.after(() => data.close())
+  t.after(() => rm(dir, rmOptions))
 
   data.createBot({ name: 'chief', instructions: 'Plan the work.' })
   data.createBot({ name: 'coder', instructions: 'Build the work.' })

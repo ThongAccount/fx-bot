@@ -29,11 +29,15 @@ function fakeContext(bot, group = 'main') {
   }
 }
 
+const rmOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-tools-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const data = openData({ file: join(dir, 'bot', 'bot.db') })
+  // Close first, remove last: after hooks run in the order they are added,
+  // and Windows cannot delete a folder while its database is open.
   t.after(() => data.close())
+  t.after(() => rm(dir, rmOptions))
 
   data.createBot({ name: 'chief', instructions: 'Plan the work.' })
   data.createBot({ name: 'coder', instructions: 'Build the work.' })
@@ -158,7 +162,7 @@ test('the file tools refuse an escape and return the error to the model', async 
   const list = byName('list_files')
 
   const cases = [
-    ['/etc/passwd', /relative to the workspace/],
+    [join(tmpdir(), 'outside.txt'), /relative to the workspace/],
     ['../outside.txt', /must not contain "\.\."/],
     ['notes/../../outside.txt', /must not contain "\.\."/],
     ['', /non-empty string/],
@@ -179,7 +183,7 @@ test('the file tools refuse an escape and return the error to the model', async 
   assert.equal(badMode.ok, false)
   assert.match(badMode.error, /mode/)
 
-  const badList = JSON.parse(await list.execute({ path: '/tmp' }, fakeContext('chief')))
+  const badList = JSON.parse(await list.execute({ path: tmpdir() }, fakeContext('chief')))
   assert.equal(badList.ok, false)
   assert.match(badList.error, /relative to the workspace/)
 
@@ -199,7 +203,7 @@ test('the file tools refuse an escape and return the error to the model', async 
 test('a symlink inside the workspace cannot be read through', async (t) => {
   const { byName, dir } = await setup(t)
   await writeFile(join(dir, 'secret.txt'), 'outside')
-  await symlink(dir, join(dir, 'workspace', 'link'))
+  await symlink(dir, join(dir, 'workspace', 'link'), 'junction')
 
   const read = byName('read_file')
   const result = JSON.parse(await read.execute({ path: 'link/secret.txt' }, fakeContext('chief')))

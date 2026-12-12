@@ -11,11 +11,15 @@ import { replyTargets } from '../src/reply.js'
 import { makeTools } from '../src/tools.js'
 import { entriesSoFar, replyPrompt, runTurn } from '../src/turn.js'
 
+const rmOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-turn-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const data = openData({ file: join(dir, 'bot', 'bot.db') })
+  // Close first, remove last: after hooks run in the order they are added,
+  // and Windows cannot delete a folder while its database is open.
   t.after(() => data.close())
+  t.after(() => rm(dir, rmOptions))
 
   data.createBot({ name: 'chief', instructions: 'Plan.' })
   data.createBot({ name: 'zoe', instructions: 'Write.' })
@@ -252,7 +256,6 @@ test('a tool call row keeps the name, the cut arguments and ok only', async (t) 
 
 test('an old database gets the turn_id column, and its rows keep null', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-migrate-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'bot', 'bot.db')
   await mkdir(join(dir, 'bot'), { recursive: true })
 
@@ -272,6 +275,9 @@ test('an old database gets the turn_id column, and its rows keep null', async (t
 
   const data = openData({ file })
   t.after(() => data.close())
+  // After the old handle above is closed and this one is closed by the hook
+  // just added, remove the folder last.
+  t.after(() => rm(dir, rmOptions))
 
   const columns = data.recentMessages('lab', 1)
   assert.equal(columns.length, 1)

@@ -7,14 +7,19 @@ import { join } from 'node:path'
 import { openData } from '../src/data.js'
 import { seedTeam } from '../src/seed.js'
 
+const rmOptions = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+
 async function tempFile(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-data-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return join(dir, 'bot', 'bot.db')
+  // Do not register the removal here. After hooks run in the order they are
+  // added, so each test adds its close hook first and this removal last.
+  // On Windows a folder cannot be deleted while its database is open.
+  const remove = () => rm(dir, rmOptions)
+  return { file: join(dir, 'bot', 'bot.db'), remove }
 }
 
 test('the session index keeps one id per group+bot, on disk', async (t) => {
-  const file = await tempFile(t)
+  const { file, remove } = await tempFile(t)
 
   const first = openData({ file })
   assert.equal(first.getSessionId('main', 'chief'), null)
@@ -28,6 +33,7 @@ test('the session index keeps one id per group+bot, on disk', async (t) => {
   // A restart opens the same file and reads the same ids.
   const second = openData({ file })
   t.after(() => second.close())
+  t.after(remove)
   assert.equal(second.getSessionId('main', 'chief'), 'wrun_test0000000001')
   assert.equal(second.getSessionId('side', 'coder'), 'wrun_test0000000002')
 
@@ -37,9 +43,10 @@ test('the session index keeps one id per group+bot, on disk', async (t) => {
 })
 
 test('the message log keeps order and a limit per group', async (t) => {
-  const file = await tempFile(t)
+  const { file, remove } = await tempFile(t)
   const data = openData({ file })
   t.after(() => data.close())
+  t.after(remove)
 
   data.createBot({ name: 'chief', instructions: 'plan' })
   data.createGroup({ name: 'main', adminBot: 'chief' })
@@ -67,9 +74,10 @@ test('the message log keeps order and a limit per group', async (t) => {
 })
 
 test('bots, groups and members live in SQL', async (t) => {
-  const file = await tempFile(t)
+  const { file, remove } = await tempFile(t)
   const data = openData({ file })
   t.after(() => data.close())
+  t.after(remove)
 
   const chief = data.createBot({ name: 'chief', instructions: 'plan', model: 'small-model' })
   assert.equal(chief.model, 'small-model')
@@ -103,9 +111,10 @@ test('bots, groups and members live in SQL', async (t) => {
 })
 
 test('the seed runs once only', async (t) => {
-  const file = await tempFile(t)
+  const { file, remove } = await tempFile(t)
   const data = openData({ file })
   t.after(() => data.close())
+  t.after(remove)
 
   assert.equal(seedTeam(data), true)
   assert.deepEqual(data.listBots().map((row) => row.name), ['chief', 'coder'])
@@ -119,9 +128,10 @@ test('the seed runs once only', async (t) => {
 })
 
 test('a private note stays private, a shared note follows the group', async (t) => {
-  const file = await tempFile(t)
+  const { file, remove } = await tempFile(t)
   const data = openData({ file })
   t.after(() => data.close())
+  t.after(remove)
 
   data.createBot({ name: 'chief', instructions: 'plan' })
   data.createBot({ name: 'coder', instructions: 'build' })
