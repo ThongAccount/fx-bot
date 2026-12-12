@@ -156,9 +156,13 @@ npm run web
 FX_WEB_PORT=3000 node src/web.js
 ```
 
-Then open `http://localhost:3000`. The server is Node built-ins only, with no
-dependency and no build step. The page is `public/index.html`, `public/app.css`
-and `public/app.js`.
+Then open `http://localhost:3000`. The first start builds the interface once
+(about ten seconds); later starts reuse `web/dist`. `npm run build:web` rebuilds
+it by hand, and `FX_WEB_SKIP_BUILD=1` skips the check.
+
+`/` is the vendored DS-Bot window (see "Vendored interface" below), served on
+fx-bot's own data. `/simple` is the first plain page: `public/index.html`,
+`public/app.css` and `public/app.js`, with no build step and no dependency.
 
 What you see:
 
@@ -186,10 +190,42 @@ palette. There are no image files, no dark mode, no login and no WebSocket.
 | `POST /api/groups/<g>/messages` | Body `{text, bot?}`. Answers as server-sent events: one `reply` event per bot as it finishes, then `done`. |
 | `GET /api/bots/<b>` | One bot: model, instructions, groups and notes. |
 | `POST /api/groups/<g>/mode` | Body `{mode}`: `admin`, `all` or `chain` (`chain` is stored as `all`). |
+| `POST /api/bot` | The vendored window's channel: body `{endpoint, payload}`, answer `{ok, value}` or `{ok:false, error:{code, message}}`. |
+| `GET /api/bot/feed` | Server-sent events: `hello`, then `room` when a group changes. |
+| `GET /api/bot/session?id=` | Server-sent events: one `frame` with a snapshot of a bot chat, then later events. |
 
 A bad group, bot, body or mode gets a JSON error with a 4xx status and no
-stack trace. Unread counts are kept in the server's memory: they mean "new
-since this page opened", not a stored read marker.
+stack trace. Unread counts in the plain page are kept in the server's memory:
+they mean "new since this page opened", not a stored read marker.
+
+## Vendored interface
+
+`web/app/ui` and `web/ds-bot` are the DS-Bot desktop window and its shared
+client code, copied from [Fei-Craft/DS-Bot](https://github.com/Fei-Craft/DS-Bot)
+at commit `e91c9f1643ae0c48e9bf531034e23c7e5bdf3f20`. DS Bot is Copyright 2026
+Fei2411 and the DS Bot contributors, Apache License 2.0: the license and notice
+are in `web/vendor/`. Those files are changed, not the originals. This project
+is not DS Bot and is not made by DeepSeek.
+
+What changed in the copied code:
+
+- the window's own channel (`api/bot`, `api/bot/feed`, `api/bot/session`) is
+  answered by `src/dscompat.js` from the SQLite store and libfx agents, in
+  place of DS Bot's backend and DeepSeek Harness sessions
+- the DeepSeek Harness interface packages it imported are replaced by local
+  shims in `web/compat/`; the desktop app, mobile app, relay, telemetry,
+  settings, plugins and Deep View are not copied or not run
+- the wordmark and window title say `fx-bot`, and the page is served at `/`
+  next to the plain page at `/simple`
+
+Core screens on fx-bot data: the bot list, the group list, the group chat with
+your messages and bot replies, the composer, sending to a group or to one bot,
+live refresh over the feed, and a bot's own chat with tool-call cards. Settings,
+scheduled tasks, phone, IM, browser and computer use are placeholders: they
+show the window's own UI and cannot change fx-bot.
+
+One bot chat is stored as the group `dm-<bot>`, created on first send, so the
+REPL sees the same rows. A send from a bot chat goes to that bot alone.
 
 ## Tools
 
