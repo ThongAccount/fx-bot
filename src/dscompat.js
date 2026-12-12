@@ -6,6 +6,7 @@
 // It does not use DS Bot's backend or DeepSeek Harness.
 
 import { newTurnId } from './context.js'
+import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
 
@@ -65,6 +66,8 @@ function botEntry(data, bot) {
     id: bot.name,
     name: bot.name,
     model: resolvedModel(bot),
+    ownModel: bot.model ?? null,
+    instructions: bot.instructions,
     sessionId: sessionKey('dm', bot.name),
     parts: [],
     color: colorFor(bot.name),
@@ -83,6 +86,7 @@ function roomEntry(data, group) {
   return {
     id: group.name,
     name: group.name,
+    admin: group.adminBot,
     members,
     sessionId: sessionKey('room', group.name),
     ownParts: [],
@@ -350,6 +354,111 @@ export function createCompat({ data, run, onRevision = () => {} }) {
     return group
   }
 
+  function storeError(error) {
+    const message = error?.message ?? String(error)
+    if (/no such (bot|group)/.test(message)) return fail('bot/not-found', message)
+    if (/already exists/.test(message)) return fail('bot/refused', message)
+    return fail('bot/invalid', message)
+  }
+
+  function botNameOf(value) {
+    return typeof value === 'string' ? value.trim() : ''
+  }
+
+  function createBot(body) {
+    const name = botNameOf(body.name)
+    if (name === '') throw fail('bot/invalid', 'bot name must not be empty')
+    const given = typeof body.instructions === 'string' && body.instructions.trim() !== ''
+      ? body.instructions
+      : defaultInstructions(name)
+    let bot
+    try {
+      bot = data.createBot({ name, instructions: given, model: body.model ?? null })
+    } catch (error) { throw storeError(error) }
+    return botEntry(data, bot)
+  }
+
+  function updateBot(body) {
+    const id = botNameOf(body.id)
+    if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
+    const changes = {}
+    if (typeof body.name === 'string') {
+      if (body.name.trim() === '') throw fail('bot/invalid', 'bot name must not be empty')
+      changes.name = body.name.trim()
+    }
+    if (body.instructions !== undefined) {
+      if (typeof body.instructions !== 'string') throw fail('bot/invalid', 'instructions must be a string')
+      changes.instructions = body.instructions
+    }
+    if (Object.hasOwn(body, 'model')) changes.model = body.model === '' ? null : body.model
+    let bot
+    try {
+      bot = data.updateBot(id, changes)
+    } catch (error) { throw storeError(error) }
+    bump()
+    emitFeed('roster', {})
+    return botEntry(data, bot)
+  }
+
+  function deriveGroupName(members, admin) {
+    const base = members[0] ?? admin ?? 'group'
+    const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
+    const stem = clean === '' ? 'group' : clean
+    let candidate = stem
+    let n = 2
+    while (data.getGroup(candidate)) {
+      const suffix = `-${n}`
+      candidate = `${stem.slice(0, 32 - suffix.length)}${suffix}`
+      n += 1
+    }
+    return candidate
+  }
+
+  function createRoom(body) {
+    const members = Array.isArray(body.members) ? body.members.map(botNameOf).filter(Boolean) : []
+    const admin = botNameOf(body.admin) || members[0] || ''
+    if (admin === '') throw fail('bot/invalid', 'a group needs an admin bot')
+    const typed = botNameOf(body.name)
+    // A name the user typed must be free; only a derived one is made unique.
+    if (typed !== '' && data.getGroup(typed)) throw fail('bot/refused', `group "${typed}" already exists`)
+    let group
+    try {
+      group = data.createGroup({
+        name: typed === '' ? deriveGroupName(members, admin) : typed,
+        adminBot: admin,
+        replyMode: body.replyMode === 'admin' || body.replyMode === 'all' || body.replyMode === 'chain' ? body.replyMode : 'admin',
+      })
+      for (const bot of members) {
+        if (bot !== admin) data.addMember(group.name, bot)
+      }
+    } catch (error) { throw storeError(error) }
+    bump()
+    emitFeed('roster', {})
+    return roomEntry(data, group)
+  }
+
+  function updateRoom(body) {
+    const id = botNameOf(body.id)
+    if (id === '') throw fail('bot/invalid', 'room id must not be empty')
+    const changes = {}
+    if (typeof body.name === 'string') {
+      if (body.name.trim() === '') throw fail('bot/invalid', 'group name must not be empty')
+      changes.name = body.name.trim()
+    }
+    if (body.admin !== undefined) changes.adminBot = botNameOf(body.admin)
+    if (Array.isArray(body.add)) changes.add = body.add.map(botNameOf).filter(Boolean)
+    if (Array.isArray(body.remove)) changes.remove = body.remove.map(botNameOf).filter(Boolean)
+    if (body.mode !== undefined) changes.replyMode = body.mode
+    if (body.replyMode !== undefined) changes.replyMode = body.replyMode
+    let group
+    try {
+      group = data.updateGroup(id, changes)
+    } catch (error) { throw storeError(error) }
+    bump()
+    emitFeed('roster', {})
+    return roomEntry(data, group)
+  }
+
   function startTurn({ group, bots, text }) {
     const turnId = newTurnId()
     for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
@@ -415,6 +524,18 @@ export function createCompat({ data, run, onRevision = () => {} }) {
       // answers true and the turn runs to its end (docs/web-ui-status.md).
       case 'stop-chat':
         return true
+      case 'create-bot': {
+        const bot = createBot(body)
+        bump()
+        emitFeed('roster', {})
+        return bot
+      }
+      case 'update-bot':
+        return updateBot(body)
+      case 'create-room':
+        return createRoom(body)
+      case 'update-room':
+        return updateRoom(body)
       default:
         throw fail('bot/not-found', `fx-bot does not serve "${endpoint}" yet`)
     }

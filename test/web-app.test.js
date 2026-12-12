@@ -264,7 +264,8 @@ test('the mode route changes the reply mode, and a bad mode is a 400', async () 
         body: JSON.stringify({ mode: 'chain' }),
       })
       assert.equal(chain.status, 200)
-      assert.equal((await chain.json()).replyMode, 'all')
+      assert.equal((await chain.json()).replyMode, 'chain')
+      assert.equal(data.getGroup('main').replyMode, 'chain', 'chain is stored as chain')
 
       const bad = await fetch(`${base}/api/groups/main/mode`, {
         method: 'POST',
@@ -274,7 +275,7 @@ test('the mode route changes the reply mode, and a bad mode is a 400', async () 
       assert.equal(bad.status, 400)
       const body = await bad.json()
       assert.match(body.error, /reply_mode must be/)
-      assert.equal(data.getGroup('main').replyMode, 'all')
+      assert.equal(data.getGroup('main').replyMode, 'chain')
     })
   } finally {
     close()
@@ -337,6 +338,53 @@ test('GET / serves the built window, /simple serves the plain page, and an unkno
       assert.equal(missing.status, 404)
       assert.match((await missing.json()).error, /no route/)
     })
+  } finally {
+    close()
+  }
+})
+
+test('the plain routes create and edit a bot and a group', async () => {
+  const { data, app, close } = setup()
+  try {
+    await withServer(app, async (base) => {
+      const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      const created = await post('/api/bots', { name: 'planner', instructions: 'Plan.' })
+      assert.equal(created.status, 200)
+      assert.equal((await created.json()).bot.name, 'planner')
+      const dup = await post('/api/bots', { name: 'planner' })
+      assert.equal(dup.status, 409)
+      assert.match((await dup.json()).error, /already exists/)
+      const empty = await post('/api/bots', { name: ' ' })
+      assert.equal(empty.status, 400)
+      const edited = await post('/api/bots/planner', { name: 'scout', model: 'small-model', instructions: 'Scout.' })
+      assert.equal(edited.status, 200)
+      const bot = (await edited.json()).bot
+      assert.equal(bot.name, 'scout')
+      assert.equal(bot.model, 'small-model')
+      assert.equal(bot.instructions, 'Scout.')
+      const group = await post('/api/groups', { name: 'build', adminBot: 'scout', members: ['coder'] })
+      assert.equal(group.status, 200)
+      const made = (await group.json()).group
+      assert.deepEqual(made.members, ['scout', 'coder'])
+      const dupGroup = await post('/api/groups', { name: 'build', adminBot: 'scout' })
+      assert.equal(dupGroup.status, 409)
+      const notThere = await post('/api/groups/build', { add: ['ghost'] })
+      assert.equal(notThere.status, 404)
+      const changed = await post('/api/groups/build', { name: 'crew', admin: 'coder', replyMode: 'chain' })
+      assert.equal(changed.status, 200)
+      const crew = (await changed.json()).group
+      assert.equal(crew.name, 'crew')
+      assert.equal(crew.adminBot, 'coder')
+      assert.equal(crew.replyMode, 'chain')
+      const removed = await post('/api/groups/crew', { remove: ['scout'] })
+      assert.equal(removed.status, 200)
+      assert.deepEqual((await removed.json()).group.members, ['coder'])
+      const badMode = await post('/api/groups/crew', { replyMode: 'some' })
+      assert.equal(badMode.status, 400)
+      const state = await (await fetch(base + '/api/state')).json()
+      assert.equal(state.groups.find((row) => row.name === 'crew').replyMode, 'chain')
+    })
+    assert.equal(data.getBot('scout').model, 'small-model')
   } finally {
     close()
   }

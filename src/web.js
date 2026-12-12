@@ -11,6 +11,7 @@ import { extname, join, normalize } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { newTurnId } from './context.js'
 import { createCompat } from './dscompat.js'
+import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
 
@@ -84,6 +85,47 @@ function checkGroupRow(data, name) {
 
 function memberNames(data, group) {
   return data.listMembers(group).map((row) => row.bot)
+}
+
+function plainBot(bot) {
+  return {
+    name: bot.name,
+    model: bot.model,
+    modelSource: modelSource(bot),
+    instructions: bot.instructions,
+  }
+}
+
+function plainGroup(data, group) {
+  return {
+    name: group.name,
+    adminBot: group.adminBot,
+    replyMode: group.replyMode,
+    members: memberNames(data, group.name),
+  }
+}
+
+function storeHttp(error) {
+  if (error?.status) return error
+  const message = error?.message ?? 'the request failed'
+  if (/no such (bot|group)/.test(message)) return httpError(404, message)
+  if (/already exists/.test(message)) return httpError(409, message)
+  return httpError(400, message)
+}
+
+function cleanName(value, what) {
+  if (typeof value !== 'string' || value.trim() === '') throw httpError(400, `${what} must not be empty`)
+  return value.trim()
+}
+
+function cleanBotList(value) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '') throw httpError(400, 'members must be bot names')
+    out.push(item.trim())
+  }
+  return out
 }
 
 function modelSource(bot) {
@@ -370,8 +412,74 @@ async function route(app, req, res) {
     return sendJson(res, 200, buildState(app.data, app.seen))
   }
 
-  if (parts[1] === 'bots' && parts.length === 3 && req.method === 'GET') {
-    return sendJson(res, 200, buildBot(app.data, decodePart(parts[2])))
+  if (parts[1] === 'bots' && parts.length === 2 && req.method === 'POST') {
+    const body = await readJson(req)
+    const name = cleanName(body.name, 'bot name')
+    const given = typeof body.instructions === 'string' && body.instructions.trim() !== ''
+      ? body.instructions
+      : defaultInstructions(name)
+    try {
+      const bot = app.data.createBot({ name, instructions: given, model: body.model ?? null })
+      return sendJson(res, 200, { ok: true, bot: plainBot(bot) })
+    } catch (error) {
+      throw storeHttp(error)
+    }
+  }
+
+  if (parts[1] === 'bots' && parts.length === 3) {
+    const name = decodePart(parts[2])
+    if (req.method === 'GET') {
+      return sendJson(res, 200, buildBot(app.data, name))
+    }
+    if (req.method === 'POST') {
+      const bot = botCheck(app.data, name)
+      const body = await readJson(req)
+      const changes = {}
+      if (body.name !== undefined) changes.name = cleanName(body.name, 'bot name')
+      if (body.instructions !== undefined) changes.instructions = body.instructions
+      if (Object.hasOwn(body, 'model')) changes.model = body.model === '' ? null : body.model
+      try {
+        const updated = app.data.updateBot(bot.name, changes)
+        return sendJson(res, 200, { ok: true, bot: plainBot(updated) })
+      } catch (error) {
+        throw storeHttp(error)
+      }
+    }
+  }
+
+  if (parts[1] === 'groups' && parts.length === 2 && req.method === 'POST') {
+    const body = await readJson(req)
+    const name = cleanName(body.name, 'group name')
+    const members = cleanBotList(body.members)
+    const adminBot = cleanName(body.adminBot || body.admin || members[0], 'group admin')
+    try {
+      const group = app.data.createGroup({ name, adminBot, replyMode: body.replyMode ?? 'admin' })
+      for (const bot of members) {
+        if (bot !== adminBot) app.data.addMember(group.name, bot)
+      }
+      return sendJson(res, 200, { ok: true, group: plainGroup(app.data, group) })
+    } catch (error) {
+      throw storeHttp(error)
+    }
+  }
+
+  if (parts[1] === 'groups' && parts.length === 3 && req.method === 'POST') {
+    const group = checkGroupRow(app.data, decodePart(parts[2]))
+    const body = await readJson(req)
+    const changes = {}
+    if (body.name !== undefined) changes.name = cleanName(body.name, 'group name')
+    if (body.adminBot !== undefined) changes.adminBot = cleanName(body.adminBot, 'group admin')
+    if (body.admin !== undefined) changes.adminBot = cleanName(body.admin, 'group admin')
+    if (body.add !== undefined) changes.add = cleanBotList(body.add)
+    if (body.remove !== undefined) changes.remove = cleanBotList(body.remove)
+    if (body.replyMode !== undefined) changes.replyMode = body.replyMode
+    if (body.mode !== undefined) changes.replyMode = body.mode
+    try {
+      const updated = app.data.updateGroup(group.name, changes)
+      return sendJson(res, 200, { ok: true, group: plainGroup(app.data, updated) })
+    } catch (error) {
+      throw storeHttp(error)
+    }
   }
 
   if (parts[1] === 'groups' && parts.length === 4) {

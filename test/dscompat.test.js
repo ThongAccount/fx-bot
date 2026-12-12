@@ -241,3 +241,40 @@ test('the session follow opens with a snapshot of the bot chat', async () => {
     close()
   }
 })
+
+test('create-bot, update-bot, create-room and update-room serve the window', async () => {
+  const { data, compat, close } = setup()
+  try {
+    const bot = await compat.rpc('create-bot', { name: 'planner', instructions: 'Plan small steps.' })
+    assert.equal(bot.id, 'planner')
+    assert.equal(bot.sessionId, 'dm:planner')
+    assert.equal(data.getBot('planner').instructions, 'Plan small steps.')
+    assert.equal(bot.ownModel, null, 'an empty model follows FX_MODEL')
+    await assert.rejects(() => compat.rpc('create-bot', { name: 'planner' }), (error) => {
+      assert.equal(error.code, 'bot/refused')
+      assert.match(error.message, /already exists/)
+      return true
+    })
+    await assert.rejects(() => compat.rpc('create-bot', { name: ' ' }), /must not be empty/)
+    const renamed = await compat.rpc('update-bot', { id: 'planner', name: 'scout', model: 'small-model' })
+    assert.equal(renamed.id, 'scout')
+    assert.equal(renamed.ownModel, 'small-model')
+    assert.equal(data.getBot('planner'), null)
+    const room = await compat.rpc('create-room', { members: ['scout', 'coder'], admin: 'scout' })
+    assert.equal(room.admin, 'scout')
+    assert.deepEqual(room.members, ['scout', 'coder'])
+    assert.equal(room.mode, 'admin')
+    const again = await compat.rpc('create-room', { members: ['scout'], admin: 'scout' })
+    assert.equal(again.id, 'scout-2', 'a derived name picks the next free suffix')
+    const edited = await compat.rpc('update-room', { id: room.id, name: 'build', admin: 'coder' })
+    assert.equal(edited.id, 'build')
+    assert.equal(edited.admin, 'coder')
+    const chained = await compat.rpc('update-room', { id: 'build', mode: 'chain' })
+    assert.equal(chained.mode, 'chain')
+    assert.equal(data.getGroup('build').replyMode, 'chain')
+    const removed = await compat.rpc('update-room', { id: 'build', remove: ['scout'] })
+    assert.deepEqual(removed.members, ['coder'])
+  } finally {
+    close()
+  }
+})

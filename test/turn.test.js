@@ -53,7 +53,7 @@ test('all mode runs the admin first, then the members by join order', async (t) 
   assert.deepEqual(
     replyTargets({ adminBot: 'chief', replyMode: 'chain', members }),
     ['chief', 'zoe', 'amy'],
-    'chain is the same as all',
+    'chain runs the members in join order',
   )
 })
 

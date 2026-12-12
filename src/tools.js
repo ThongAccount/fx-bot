@@ -414,7 +414,7 @@ export function makeTools({ data, workDir }) {
     {
       name: 'manage_group',
       description:
-        'List, create or change groups. Any bot may create a group; after that only the group admin may change it. Reply mode is "admin" (the admin answers) or "all" (every member answers).',
+        'List, create or change groups. Any bot may create a group; after that only the group admin may change it. Reply mode is "admin" (the admin answers), "all" (every member answers, admin first) or "chain" (every member answers in join order, each reading the earlier replies).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -427,7 +427,7 @@ export function makeTools({ data, workDir }) {
           reply_mode: {
             type: 'string',
             enum: ['admin', 'all', 'chain'],
-            description: 'How the group answers. "chain" and "all" are the same.',
+            description: 'How the group answers: "admin", "all" (admin first) or "chain" (join order).',
           },
         },
         required: ['action'],

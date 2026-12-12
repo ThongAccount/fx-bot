@@ -150,3 +150,39 @@ test('a private note stays private, a shared note follows the group', async (t) 
   assert.equal(data.searchMemories({ bot: 'chief', group: null, query: 'Friday' }).length, 1)
   assert.throws(() => data.addMemory({ bot: 'chief', text: '   ' }), /non-empty/)
 })
+
+test('renaming a bot and a group follows every row that names them', async (t) => {
+  const { file, remove } = await tempFile(t)
+  const data = openData({ file })
+  t.after(() => data.close())
+  t.after(remove)
+
+  data.createBot({ name: 'chief', instructions: 'plan' })
+  data.createBot({ name: 'coder', instructions: 'build' })
+  data.createGroup({ name: 'main', adminBot: 'chief' })
+  data.addMember('main', 'coder')
+  data.appendMessage('main', 'you:coder', 'hello', 't1')
+  data.appendMessage('main', 'coder', 'hi', 't1')
+  data.setSessionId('main', 'coder', 'wrun_test0000000009')
+  data.addMemory({ bot: 'coder', group: 'main', text: 'a note' })
+
+  const renamed = data.updateBot('coder', { name: 'builder' })
+  assert.equal(renamed.name, 'builder')
+  assert.equal(data.getBot('coder'), null)
+  assert.deepEqual(data.listMembers('main').map((row) => row.bot), ['chief', 'builder'])
+  assert.equal(data.getSessionId('main', 'builder'), 'wrun_test0000000009')
+  assert.deepEqual(
+    data.recentMessages('main', 10).map((row) => row.author),
+    ['you:builder', 'builder'],
+  )
+  assert.equal(data.searchMemories({ bot: 'builder', group: 'main', query: 'note' }).length, 1)
+
+  const group = data.updateGroup('main', { name: 'team', add: ['chief'], remove: ['builder'], adminBot: 'chief' })
+  assert.equal(group.name, 'team')
+  assert.equal(data.getGroup('main'), null)
+  assert.equal(data.getGroup('team').adminBot, 'chief')
+  assert.deepEqual(data.listMembers('team').map((row) => row.bot), ['chief'])
+  assert.throws(() => data.updateGroup('team', { remove: ['chief'] }), /cannot remove the admin/)
+  assert.throws(() => data.updateBot('builder', { name: 'chief' }), /already exists/)
+  assert.equal(data.renameGroup('team', 'team').name, 'team', 'renaming to the same name changes nothing')
+})

@@ -94,8 +94,8 @@ test(':mode changes the reply mode', async (t) => {
   assert.equal(setMode(data, 'main', 'admin'), 'main now answers in admin mode')
   assert.equal(data.getGroup('main').replyMode, 'admin')
 
-  assert.equal(setMode(data, 'main', 'chain'), 'main now answers in all mode')
-  assert.equal(data.getGroup('main').replyMode, 'all', 'chain is stored as all')
+  assert.equal(setMode(data, 'main', 'chain'), 'main now answers in chain mode')
+  assert.equal(data.getGroup('main').replyMode, 'chain', 'chain is stored as chain')
 
   assert.equal(setMode(data, 'main', 'some'), 'mode must be admin, all or chain')
   assert.equal(setMode(data, 'nope', 'all'), 'no such group "nope"')

@@ -17,8 +17,8 @@ test('all mode runs the admin first, then the members by join order', () => {
   )
   assert.deepEqual(
     replyTargets({ adminBot: 'chief', replyMode: 'chain', members: ['coder', 'chief'] }),
-    ['chief', 'coder'],
-    'chain is another name for all',
+    ['coder', 'chief'],
+    'chain runs the members in join order, not admin first',
   )
 })
 
