@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile as writeDisk } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -9,7 +9,7 @@ import { buildTurnContext, MAX_BLOCK_BYTES, newTurnId, promptText } from '../src
 import { openData } from '../src/data.js'
 import { replyTargets } from '../src/reply.js'
 import { makeTools } from '../src/tools.js'
-import { runTurn } from '../src/turn.js'
+import { entriesSoFar, replyPrompt, runTurn } from '../src/turn.js'
 
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fx-bot-turn-'))
@@ -53,37 +53,34 @@ test('all mode runs the admin first, then the members by join order', async (t) 
   )
 })
 
-test('a chain turn gives bot 2 bot 1 reply and tool names, but no tool result', async (t) => {
+test('a chain turn gives every bot one turn id, and bot 2 reads bot 1 reply and calls', async (t) => {
   const { data, workDir } = await setup(t)
   const tools = makeTools({ data, workDir })
   const readFile = tools.find((tool) => tool.name === 'read_file')
-  const writeFile = tools.find((tool) => tool.name === 'write_file')
+  await writeDisk(join(workDir, 'notes.md'), 'RESULT ONLY TEXT', 'utf8')
 
   const message = 'Check the plan.'
   const prompts = []
-  const turnId = 't-test-1'
 
   await runTurn({
-    data,
     group: 'lab',
     bots: ['chief', 'zoe'],
     message,
-    turnId,
-    prompt: async (bot, { text, turnId: given }) => {
-      prompts.push({ bot, text, turnId: given })
-      if (bot !== 'chief') {
-        data.appendMessage('lab', bot, 'Looks fine to me.', given)
-        return
+    turnId: 't-test-1',
+    prompt: async (bot, run) => {
+      data.appendMessage('lab', `you:${bot}`, run.message, run.turnId)
+      prompts.push({
+        bot,
+        turnId: run.turnId,
+        text: replyPrompt({ data, group: 'lab', turnId: run.turnId, message: run.message }),
+      })
+      if (bot === 'chief') {
+        const context = fakeContext('chief', 'lab', run.turnId)
+        const read = await readFile.execute({ path: 'notes.md' }, context)
+        assert.equal(JSON.parse(read).text, 'RESULT ONLY TEXT')
+        await readFile.execute({ path: '../escape.md' }, context)
       }
-
-      const context = fakeContext('chief', 'lab', turnId)
-      // One call that works, one that is refused, one whose text must stay out.
-      const written = await writeFile.execute({ path: 'plan.md', content: 'SECRET FILE BODY' }, context)
-      assert.equal(JSON.parse(written).ok, true)
-      const read = await readFile.execute({ path: 'plan.md' }, context)
-      assert.equal(JSON.parse(read).text, 'SECRET FILE BODY')
-      await readFile.execute({ path: '../escape.md' }, context)
-      data.appendMessage('lab', 'chief', 'I wrote plan.md, then read it back.', given)
+      data.appendMessage('lab', bot, bot === 'chief' ? 'I read the notes.' : 'Looks fine.', run.turnId)
     },
   })
 
@@ -96,23 +93,81 @@ test('a chain turn gives bot 2 bot 1 reply and tool names, but no tool result', 
   assert.equal(prompts[0].text, message, 'the first bot gets no block')
 
   const second = prompts[1].text
-  assert.match(second, /^\[group lab, turn t-test-1, you are 2 of 2\]/)
+  assert.match(second, /^\[group lab, turn t-test-1\]/)
   assert.match(second, /Earlier in this turn:/)
-  assert.match(second, /- chief: I wrote plan\.md, then read it back\./)
-  assert.match(second, /called write_file\(\{"path":"plan\.md","content":"SECRET FILE BODY"\}\) -> ok/)
-  assert.match(second, /called read_file\(\{"path":"plan\.md"\}\) -> ok/)
+  assert.match(second, /- chief: I read the notes\./)
+  assert.match(second, /called read_file\(\{"path":"notes\.md"\}\) -> ok/)
   assert.match(second, /called read_file\(\{"path":"\.\.\/escape\.md"\}\) -> refused/)
   assert.ok(second.includes(`\n\n${message}`), 'the real message follows the block')
   assert.equal(second.split('Earlier in this turn:').length, 2, 'the block appears once')
+  assert.doesNotMatch(second, /RESULT ONLY TEXT/, 'no tool result reaches the next bot')
   assert.doesNotMatch(second, /error/, 'no tool error text reaches the next bot')
 
   // The result text is only in the row the bot replied with, not in a call row.
-  const calls = data.toolCallsForTurn('lab', turnId)
+  const calls = data.toolCallsForTurn('lab', 't-test-1')
   assert.deepEqual(
     calls.map((call) => `${call.bot}:${call.name}:${call.ok}`),
-    ['chief:write_file:true', 'chief:read_file:true', 'chief:read_file:false'],
+    ['chief:read_file:true', 'chief:read_file:false'],
   )
-  assert.equal(JSON.stringify(calls).includes('were refused'), false)
+  assert.equal(JSON.stringify(calls).includes('RESULT ONLY TEXT'), false)
+})
+
+test('in admin mode, a second post to another bot in the same turn reads the first reply', async (t) => {
+  const { data, workDir } = await setup(t)
+  data.setGroupReplyMode('lab', 'admin')
+  const tools = makeTools({ data, workDir })
+  const writeFile = tools.find((tool) => tool.name === 'write_file')
+
+  const turnId = 't-admin-1'
+  assert.equal(
+    replyPrompt({ data, group: 'lab', turnId, message: 'Write the plan.' }),
+    'Write the plan.',
+    'the first bot of the turn gets no block',
+  )
+
+  data.appendMessage('lab', 'you:chief', 'Write the plan.', turnId)
+  const wrote = await writeFile.execute(
+    { path: 'plan.md', content: 'PLAN' },
+    fakeContext('chief', 'lab', turnId),
+  )
+  assert.equal(JSON.parse(wrote).ok, true)
+  data.appendMessage('lab', 'chief', 'plan.md is written.', turnId)
+
+  // Only in admin mode the admin answers, but the next reply of the turn reads it.
+  const second = replyPrompt({ data, group: 'lab', turnId, message: 'Check it.' })
+  assert.match(second, /^\[group lab, turn t-admin-1\]/)
+  assert.match(second, /Earlier in this turn:/)
+  assert.match(second, /- chief: plan\.md is written\./)
+  assert.match(second, /called write_file\(\{"path":"plan\.md","content":"PLAN"\}\) -> ok/)
+  assert.ok(second.endsWith('\n\nCheck it.'))
+})
+
+test('a turn with one bot gets no block', async (t) => {
+  const { data } = await setup(t)
+  const turnId = newTurnId()
+  data.appendMessage('lab', 'you:chief', 'Solo job.', turnId)
+  assert.equal(replyPrompt({ data, group: 'lab', turnId, message: 'Solo job.' }), 'Solo job.')
+})
+
+test('the direct :post path and the plain-text path get the same block', async (t) => {
+  const { data } = await setup(t)
+  data.setGroupReplyMode('lab', 'admin')
+  const turnId = newTurnId()
+
+  // The first reply of the turn: the admin, in admin mode.
+  data.appendMessage('lab', 'you:chief', 'check the plan', turnId)
+  data.appendMessage('lab', 'chief', 'The plan is ready.', turnId)
+
+  // :post lab zoe "what next?" goes straight to one bot, same turn.
+  const direct = replyPrompt({ data, group: 'lab', turnId, message: 'what next?' })
+  assert.match(direct, /^\[group lab, turn [0-9a-z]+\]\nEarlier in this turn:/)
+  assert.match(direct, /- chief: The plan is ready\./)
+  assert.ok(direct.endsWith('\n\nwhat next?'))
+
+  // The plain-text path, the same turn again.
+  const plain = replyPrompt({ data, group: 'lab', turnId, message: 'and then?' })
+  assert.match(plain, /- chief: The plan is ready\./)
+  assert.ok(plain.endsWith('\n\nand then?'))
 })
 
 test('the block holds replies and calls of one turn only', async (t) => {
@@ -123,14 +178,27 @@ test('the block holds replies and calls of one turn only', async (t) => {
   data.appendMessage('lab', 'you:chief', 'this question', 't-new')
   data.appendMessage('lab', 'chief', 'this turn reply', 't-new')
 
-  const entries = [
-    { bot: 'chief', reply: data.turnReplies('lab', 't-new')[0].text, calls: data.toolCallsForTurn('lab', 't-new') },
-  ]
-  const block = buildTurnContext({ group: 'lab', turnId: 't-new', position: 2, total: 2, entries })
+  const entries = entriesSoFar(data, 'lab', 't-new')
+  assert.deepEqual(entries.map((entry) => entry.bot), ['chief'])
+  const block = buildTurnContext({ group: 'lab', turnId: 't-new', entries })
   assert.match(block, /this turn reply/)
   assert.doesNotMatch(block, /an older turn reply/)
   assert.doesNotMatch(block, /old question/)
   assert.equal(block.includes('read_file'), false, 'the older call stays out too')
+})
+
+test('the block keeps one entry per bot, in the order the bots first appear', async (t) => {
+  const { data } = await setup(t)
+  data.appendMessage('lab', 'chief', 'first', 't-order')
+  data.addToolCall({ group: 'lab', bot: 'chief', turnId: 't-order', name: 'read_file', args: '{"path":"a.md"}', ok: true })
+  data.appendMessage('lab', 'zoe', 'second', 't-order')
+  data.appendMessage('lab', 'chief', 'third', 't-order')
+
+  const entries = entriesSoFar(data, 'lab', 't-order')
+  assert.deepEqual(entries.map((entry) => entry.bot), ['chief', 'zoe'])
+  assert.equal(entries[0].reply, 'first third')
+  assert.equal(entries[0].calls.length, 1)
+  assert.equal(entries[1].calls.length, 0)
 })
 
 test('the block stops at 4 KiB and keeps the latest bots', () => {
@@ -142,7 +210,7 @@ test('the block stops at 4 KiB and keeps the latest bots', () => {
     calls: Array.from({ length: 4 }, () => call),
   }))
 
-  const block = buildTurnContext({ group: 'lab', turnId: 't-cut', position: 5, total: 5, entries })
+  const block = buildTurnContext({ group: 'lab', turnId: 't-cut', entries })
   assert.ok(Buffer.byteLength(block, 'utf8') <= MAX_BLOCK_BYTES, `block is ${Buffer.byteLength(block)} bytes`)
   assert.match(block, /- four: /, 'the newest entry is kept')
   assert.match(block, /\(earlier entries cut\)/)
@@ -154,8 +222,6 @@ test('the block cuts a reply at 2000 chars and args at 300 chars', () => {
   const block = buildTurnContext({
     group: 'lab',
     turnId: 't-cut2',
-    position: 2,
-    total: 2,
     entries: [{ bot: 'chief', reply: 'z'.repeat(3000), calls: [{ name: 'write_file', args: `{"path":"${'a'.repeat(600)}"}`, ok: false }] }],
   })
   const replyLine = block.split('\n').find((line) => line.startsWith('- chief: '))
