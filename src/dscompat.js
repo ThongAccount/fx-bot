@@ -391,8 +391,6 @@ export function createCompat({ data, run, onRevision = () => {} }) {
         const roomId = typeof body.roomId === 'string' ? body.roomId : ''
         return roomChatPage(data, roomId)
       }
-      case 'session-page':
-        return { records: [], hasMore: false, cursor: -1 }
       case 'send': {
         const key = parseSessionKey(body.sessionId)
         if (key === null) throw fail('bot/invalid', 'unknown session')
@@ -413,15 +411,10 @@ export function createCompat({ data, run, onRevision = () => {} }) {
         startTurn({ group: ensureDmGroup(bot.name), bots: [bot.name], text })
         return true
       }
+      // The window's Stop button. fx-bot has no way to cancel a running turn, so this
+      // answers true and the turn runs to its end (docs/web-ui-status.md).
       case 'stop-chat':
         return true
-      case 'set-prefs':
-        return null
-      case 'session-model':
-      case 'session-permissions':
-      case 'session-controls':
-      case 'session-feedback':
-        return null
       default:
         throw fail('bot/not-found', `fx-bot does not serve "${endpoint}" yet`)
     }
