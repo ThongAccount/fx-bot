@@ -90,6 +90,8 @@ Copy `.env.example` to `.env` and fill it in, or set the variables in your shell
 | `FX_SESSIONS_DIR` | no | Where libfx `local()` keeps sessions. Default `<FX_HOME>/sessions`. |
 | `FX_WORK_DIR` | no | The one folder the file tools may touch. Must be absolute. Default `<FX_HOME>/bot/workspace`. |
 | `FX_CONTEXT_WINDOW` | no | Context window libfx assumes for each model. Default `64000`. |
+| `FX_WEB_PORT` | no | Port for the web UI. Default `3000`. |
+| `FX_WEB_HOST` | no | Address the web server listens on. Default `0.0.0.0`. |
 
 The app does not read `.env` by itself (no extra dependency). Set the variables
 in your shell, or use `node --env-file=.env src/index.js`.
@@ -140,6 +142,54 @@ error about JSPI or about no available backend, run the app with that flag:
 ```bat
 node --experimental-wasm-jspi src/index.js
 ```
+
+## Web UI
+
+The same team has a small local web page. It uses the same database through
+`src/data.js`, so the REPL and the web share bots, groups, messages and notes.
+The REPL stays for admin work: create and delete bots and groups, edit
+instructions, and read a bot's full history.
+
+```sh
+npm run web
+# or
+FX_WEB_PORT=3000 node src/web.js
+```
+
+Then open `http://localhost:3000`. The server is Node built-ins only, with no
+dependency and no build step. The page is `public/index.html`, `public/app.css`
+and `public/app.js`.
+
+What you see:
+
+- a narrow icon rail on the left, one round avatar per group, the active one
+  lifted, and a `+` button at the top
+- the chat: the group name and its member avatars at the top, the log, then a
+  rounded composer. Your messages sit on the right, bot replies on the left,
+  with the bot name and a small avatar. Tool calls show as one muted line under
+  the reply that made them, with `ok` or `refused`.
+- a right panel when you click a member avatar: the bot's name, model, groups
+  and notes
+
+Type `@name` in the composer to call one bot. Without a mention the group's
+reply mode decides: `admin` calls the admin, `all` asks `This calls N bots.
+Send?` first, as the REPL does. The reply-mode chip at the top right switches
+between `admin` and `all`.
+
+Avatars are a coloured circle with the first letter of the name, from a fixed
+palette. There are no image files, no dark mode, no login and no WebSocket.
+
+| Route | What it does |
+| --- | --- |
+| `GET /api/state` | Bots, groups, members, reply modes and unread counts. |
+| `GET /api/groups/<g>/messages?before=&limit=` | One page of the log, oldest first, tool calls merged in time order. `before` is a message id, `limit` is 1 to 200 (default 60). |
+| `POST /api/groups/<g>/messages` | Body `{text, bot?}`. Answers as server-sent events: one `reply` event per bot as it finishes, then `done`. |
+| `GET /api/bots/<b>` | One bot: model, instructions, groups and notes. |
+| `POST /api/groups/<g>/mode` | Body `{mode}`: `admin`, `all` or `chain` (`chain` is stored as `all`). |
+
+A bad group, bot, body or mode gets a JSON error with a 4xx status and no
+stack trace. Unread counts are kept in the server's memory: they mean "new
+since this page opened", not a stored read marker.
 
 ## Tools
 
@@ -374,8 +424,10 @@ admin enforcement for every group action, the user's own team commands, the
 reply order, the chain turn with a stub prompt, the turn block and its 4 KiB
 cut, the `turn_id` migration of an old database, the reply-mode rule, the ten
 tools with a fake context, every path refusal, the file size limits, the web host
-guard before and after a redirect and by DNS answer, the numeric IP forms, and
-that the debug logger writes nothing when `FX_DEBUG` is unset.
+guard before and after a redirect and by DNS answer, the numeric IP forms, the
+web routes and their JSON errors, the SSE stream with one reply event per bot,
+the log merge of messages and tool calls, and that the debug logger writes
+nothing when `FX_DEBUG` is unset.
 
 ## Layout
 
@@ -389,10 +441,13 @@ src/context.js     the turn context block a bot gets at the top of its prompt
 src/turn.js        runs a chain turn: one turn id, the bots one after another
 src/durability.js  the one function to swap for a Postgres Workflow World
 src/workdir.js     FX_WORK_DIR and the path guard for every file tool
-src/web.js         the host guard, HTML to text, and the capped GET
+src/net.js         the host guard, HTML to text, and the capped GET
 src/tools.js       the ten tools every bot shares
 src/debug.js       FX_DEBUG=1 output: request, events, raw tool arguments
 src/agents.js      one agent per bot, created once or on first use
+src/engine.js      one web turn: the bots in order, each reply yielded at once
+src/web.js         the HTTP server, the JSON routes and the SSE stream
+public/            the page: one index.html, one app.css, one app.js
 src/manage.js      the user's :add, :remove, :mode, :admin, :rmbot, :rmgroup
 src/index.js       the stdin REPL
 test/              dependency-free checks with node:test
