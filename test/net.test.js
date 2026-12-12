@@ -8,7 +8,7 @@ import {
   isBlockedHost,
   parseIPv4,
   readCapped,
-} from '../src/web.js'
+} from '../src/net.js'
 
 const publicLookup = async () => [{ address: '93.184.216.34' }]
 

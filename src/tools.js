@@ -2,7 +2,7 @@ import { appendFile, mkdir, open, readdir, stat, writeFile } from 'node:fs/promi
 import { dirname, relative, sep } from 'node:path'
 import { logEvent } from './debug.js'
 import { assertName } from './names.js'
-import { fetchPublic, htmlToText, readCapped } from './web.js'
+import { fetchPublic, htmlToText, readCapped } from './net.js'
 import { resolveInside } from './workdir.js'
 
 const MAX_MESSAGE_CHARS = 4000
