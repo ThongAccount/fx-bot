@@ -47,16 +47,60 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Inbox | sidebar | dead | `chat`, `inbox` |
 | Theme and language pickers | Settings | dead | Settings is gone |
 
-What works is the plain chat: switch group, switch bot, read the group chat or
-one bot's chat, see the tool lines the window draws, type, send, mention a bot,
-and open the bot panel for what fx-bot can fill. The default theme and the
-locale packs still apply.
+## What works
+
+Plain chat: switch group, switch bot, read the group chat or one bot's chat,
+see the tool lines the window draws, type, send, mention a bot, and open the
+bot panel for what fx-bot can fill. The default theme and the locale packs
+still apply. The bot detail shows the bot's name and model as read-only text.
+The group detail shows its members and the reply mode; the reply mode itself
+can be changed there (see below).
+
+## The second layer, removed
+
+A second audit found dead controls that still rendered and still could not be
+served. Each is removed outright; none is greyed out and none says "coming
+soon".
+
+**Message hover toolbar** (`cells.js`): the "Add reaction" button, its emoji
+strip and the saved-reactions row under a bubble are gone; all of them called
+`toggleReaction`, which fx-bot does not serve. Kept: Reply (quotes into the
+composer) and More (Copy and Download, both local).
+
+**Details panel name and More menu** (`details-drawer.js`): the name is now
+read-only text. The rename field, its save on blur, and the `PanelMenu` "New
+tab" menu (with the side-app items behind it) are removed. The panel header
+keeps only its close button.
+
+**Details settings view** (`details-drawer.js`, `bot-settings.js`,
+`group-settings.js`): the settings view that hosted the forms is gone, and with
+it the Bot settings form (`updateBot`). The Group settings form is reduced to
+the one control fx-bot serves: **who answers** — Admin, Everyone or Chain —
+posting `POST /api/groups/:name/mode` (`src/web.js`, validated against
+`admin`/`all`/`chain`). The form renders in the group overview where the
+old settings view used to be reached from. Every other field is removed:
+name, notice, avatar, working folder, permission preset, approvals,
+chat background, members editing, schedule and delete.
+
+**Shortcuts dialog** (`shortcuts-dialog.js`, `app.js`): the dialog lists only
+the 15 working rows. Removed: Switch Bot / Classic Agent (`switch-surface`),
+Open Inbox, Toggle Bot browser, Open memory, New chat, Settings, Stop
+generating, and the Customize button (which opened a settings page that does
+not exist). `app.js` no longer passes `onCustomize`. Kept (15): Search
+(command palette), Previous conversation, Next conversation, switch to
+conversation 1–9, Back / Forward in history, Toggle sidebar, Toggle details,
+Focus message input, Keyboard shortcuts, and the fixed rows Mention a Bot,
+Send message, New line, Close active tab or overlay, and Close dialog or menu.
+
+**Right panel workspace tabs** (`right-panel-tabs.js`): `buildWorkspaceTabs`
+no longer emits Files, Changes or Terminal tabs; nothing serves them. It emits
+only open preview and plugin tabs, and `app.js` no longer resolves a missing
+active tab to a `files` tab.
 
 ## The three message surfaces
 
-**Message hover toolbar** (`cells.js`): the Add reaction button and its emoji
-strip are removed; they need `toggleReaction`. Kept: Reply (quotes into the
-composer) and More (Copy and Download, both local).
+**Message hover toolbar** (`cells.js`): see the second layer above. Kept:
+Reply, Copy, Download.
 
 **Right-click context menu** (`context-menu.js`): removed Pin / Unpin, Move to
 section, Mark as unread, Mute notifications, Rename Bot, Edit Bot, Group
@@ -66,12 +110,7 @@ one needs an endpoint fx-bot does not serve (`pin-order`, `section-*`,
 `update-bot`, `set-flags`, `delete-bot`, `abandon-work`). Kept: Copy
 conversation ID.
 
-**Shortcuts dialog** (`shortcuts-dialog.js`): removed Right panel, New chat,
-Stop generating, Commands (`/`), Approve card, Reject card, and the Customize
-button that opened Settings. Kept: Search, Previous / Next conversation, Back /
-Forward in history, Toggle sidebar, Toggle details, Focus message input,
-Keyboard shortcuts, switch to conversation 1–9, Mention a Bot, Send, New line,
-Close active tab or overlay, and Close dialog or menu.
+**Shortcuts dialog** (`shortcuts-dialog.js`): see the second layer above.
 
 ## The group panel's reply mode
 
@@ -79,7 +118,8 @@ Before, every group showed **Everyone**: the panel read `room.admin`, which this
 channel does not send, so it fell back to `everyone`.
 After, the panel reads `room.mode` and shows **Admin** for `admin`, **Everyone**
 for `all`, and **Chain** for `chain` — the words the REPL prints. The store is
-unchanged.
+unchanged. The segmented control in the group overview writes the same value
+through `POST /api/groups/:name/mode`.
 
 ## What was removed, commit by commit
 
