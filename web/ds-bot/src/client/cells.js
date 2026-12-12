@@ -364,14 +364,10 @@ function MessageTools({ text, name, sessionId, react, actions, open: tapped }) {
   }
   const item = (label, Icon, run) => h('button', { key: label, type: 'button', role: 'menuitem', onClick: () => { close(true); run() } }, h(Icon), label)
   return h('div', { ref: tools, className: 'bt-tools', 'data-open': panel !== null || tapped || undefined },
-    react ? h(HoverTip, { label: t('Add reaction'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
-      h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Add reaction'), 'aria-expanded': panel?.kind === 'react', onClick: event => open('react', event) }, h(SmileIcon))) : null,
     sessionId ? h(HoverTip, { label: t('Reply'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
       h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('Reply'), onClick: () => actions.quote(sessionId, text) }, h(ReplyIcon))) : null,
     h(HoverTip, { label: copied ? t('Copied') : t('More'), group: MSG_TOOLS_HOVER_GROUP, disabled: panel !== null },
       h('button', { type: 'button', className: 'bt-tool', 'aria-label': t('More message actions'), 'aria-haspopup': 'menu', 'aria-expanded': panel?.kind === 'more', onClick: event => open('more', event) }, copied ? h(CheckIcon) : h(DotsIcon))),
-    panel?.kind === 'react' ? createPortal(h('div', { ref: pop, className: 'bt-react-strip', role: 'menu', 'aria-label': t('Reactions'), style: place, onKeyDown: onMenuKeyDown },
-      REACTIONS.map(emoji => h('button', { key: emoji, type: 'button', role: 'menuitem', 'aria-label': emoji, onClick: () => { close(true); react(emoji) } }, emoji))), popupRoot) : null,
     panel?.kind === 'more' ? createPortal(h('div', { ref: pop, className: 'bt-menu', role: 'menu', 'aria-label': t('Message actions'), style: place, onKeyDown: onMenuKeyDown },
       item(t('Copy'), CopyIcon, copy), item(t('Download'), DownloadIcon, download)), popupRoot) : null)
 }

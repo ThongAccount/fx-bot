@@ -51,7 +51,7 @@ import { SaveFileAction } from './file-save.js'
 import { fileMentionSource } from './mention-source.js'
 import { FailureCell, TURN_ERROR_CSS } from './turn-error.js'
 import { coversConversation, Overlays } from './overlays.js'
-import { BROWSER_CSS } from './browser-pane.js'
+
 import { SECRET_CSS } from './secret-card.js'
 import { CONNECTOR_CSS } from './connectors.js'
 import { CONNECTORS_PAGE_CSS } from './connectors-page.js'
@@ -1203,7 +1203,6 @@ export function apply(ctx) {
     [CHANGES_CSS, 'changes'],
     [HANDOFF_CSS, 'handoff'],
     [SIDE_CSS, 'side'],
-    [BROWSER_CSS, 'browser'],
     [SIDE_APP_CSS, 'side-apps'],
   ]
   // Settings outside Bot mode (Agent mode) brings DS Bot's own rules and colors while it

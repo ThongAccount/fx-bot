@@ -202,7 +202,7 @@ function GroupOverview({ room, roster, actions, usage, useWork, useComputer, ope
         key: member.id, member, entry: entries.find(item => item.id === member.id), room, roster, actions,
       })))),
     h('div', { key: 'mode' }, h('div', { className: 'bt-section-title' }, t('Who answers')),
-      h('div', { className: 'bt-kv' }, h('span', null, t(ROOM_MODES.find(([id]) => id === shownMode(room, roster))?.[1] ?? 'Everyone')))),
+      h('div', { className: 'bt-kv' }, h('span', null, room.mode === 'all' ? t('Everyone') : room.mode === 'chain' ? t('Chain') : t('Admin')))),
   ]
 }
 

@@ -11,7 +11,8 @@ import { VoiceMode } from './voice.js'
 import { TelemetryNotice } from './privacy-page.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
 import { ContextMenu } from './context-menu.js'
-import { PANEL_LINGER_MS, BotPanel } from './browser-pane.js'
+import { PANEL_LINGER_MS } from './panel-linger.js'
+import { BotPanel } from './bot-panel.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
 import { MemoryDialog } from './memory-panel.js'
 import { reducedMotion, useLinger } from './motion.js'
@@ -226,7 +227,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${pane.fileTab ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(h(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS }), document.body)) : null,
+    }, createPortal(h(BotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds }), document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,

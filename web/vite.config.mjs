@@ -40,7 +40,6 @@ const EAGER_CSS_SPECS = [
   ['agent-preset-menu.js', ['AGENT_PRESET_CSS']],
   ['avatar-library.js', ['AVATAR_LIBRARY_CSS']],
   ['group-settings.js', ['GROUP_SETTINGS_CSS']],
-  ['browser-pane.js', ['BROWSER_CSS']],
   ['computer.js', ['COMPUTER_CSS']],
   ['side-chat.js', ['SIDE_CSS']],
   ['side-app-styles.js', ['SIDE_APP_CSS']],

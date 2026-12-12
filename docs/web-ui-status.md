@@ -52,6 +52,35 @@ one bot's chat, see the tool lines the window draws, type, send, mention a bot,
 and open the bot panel for what fx-bot can fill. The default theme and the
 locale packs still apply.
 
+## The three message surfaces
+
+**Message hover toolbar** (`cells.js`): the Add reaction button and its emoji
+strip are removed; they need `toggleReaction`. Kept: Reply (quotes into the
+composer) and More (Copy and Download, both local).
+
+**Right-click context menu** (`context-menu.js`): removed Pin / Unpin, Move to
+section, Mark as unread, Mute notifications, Rename Bot, Edit Bot, Group
+settings, Rename group, Duplicate, Make Main Bot, Remove Main Bot role, Copy
+conversation as Markdown, Give up waiting, Hide from sidebar and Delete. Each
+one needs an endpoint fx-bot does not serve (`pin-order`, `section-*`,
+`update-bot`, `set-flags`, `delete-bot`, `abandon-work`). Kept: Copy
+conversation ID.
+
+**Shortcuts dialog** (`shortcuts-dialog.js`): removed Right panel, New chat,
+Stop generating, Commands (`/`), Approve card, Reject card, and the Customize
+button that opened Settings. Kept: Search, Previous / Next conversation, Back /
+Forward in history, Toggle sidebar, Toggle details, Focus message input,
+Keyboard shortcuts, switch to conversation 1–9, Mention a Bot, Send, New line,
+Close active tab or overlay, and Close dialog or menu.
+
+## The group panel's reply mode
+
+Before, every group showed **Everyone**: the panel read `room.admin`, which this
+channel does not send, so it fell back to `everyone`.
+After, the panel reads `room.mode` and shows **Admin** for `admin`, **Everyone**
+for `all`, and **Chain** for `chain` — the words the REPL prints. The store is
+unchanged.
+
 ## What was removed, commit by commit
 
 - `src/dscompat.js`: the `session-page`, `set-prefs`, `session-model`,
@@ -92,10 +121,15 @@ Apache headers of the files that stay are untouched, and the NOTICE is intact.
 
 - **`stop-chat`** in `src/dscompat.js`: the chat code posts it. It answers true
   and the turn runs on; no button in the window calls it now.
-- **The browser pane** (`browser-pane.js` and friends): `overlays.js` imports
-  `BotPanel` from it for the shell's panel, so deleting it breaks the build. No
-  button or menu row opens it. `npm run build:web` fails with
-  `Could not resolve './browser-pane.js' in overlays.js` when it is deleted.
+- **The browser pane is gone; its detail host stays.** `browser-pane.js` is
+  deleted along with its Browser and Computer pages and `BROWSER_CSS`. It also
+  hosted `BotPanel`, the shell that renders `DetailsDrawer`, so that shell
+  moved into the small `web/ds-bot/src/client/bot-panel.js`; the only other
+  export the shells used, `PANEL_LINGER_MS`, is in
+  `web/ds-bot/src/client/panel-linger.js`. `build:web` stays clean.
+- **The right-side panel shows the bot or group detail only**: browser, side
+  apps and workspace tabs are gone with the pane. The detail page itself stays
+  and fills from fx-bot.
 - **The connector, capability, secret, plugin, usage, phone and browser
   settings modules**: they were only reached from the Settings pages that are
   now gone. The ones that other modules still import stay.

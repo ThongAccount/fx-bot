@@ -10,7 +10,7 @@ import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { settingsOwnsKeyboard } from '../../../ds-bot/src/client/overlay-hooks.js'
 import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from './retryable-lazy.js'
 
-// Matches browser-pane.js PANEL_LINGER_MS (kept inline so browser-pane.js stays lazy).
+// Matches panel-linger.js PANEL_LINGER_MS (kept inline so the panel stays lazy).
 const PANEL_LINGER_MS = 300
 const DIALOG_EXIT_MS = 160
 const MENU_EXIT_MS = 120
@@ -33,16 +33,16 @@ const LazyNotificationWatcher = lazyOverlay(
   /\/notification-watcher(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
-const LazyBotPanel = lazyOverlay(
-  () => import('../../../ds-bot/src/client/browser-pane.js'),
-  'BotPanel',
-  /\/browser-pane(?:-[^/?#]+)?\.js(?:$|[?#])/i,
-)
-
 const LazySideAppOpens = lazyOverlay(
   () => import('../../../ds-bot/src/client/side-app-opens.js'),
   'SideAppOpens',
   /\/side-app-opens(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
+
+const LazyBotPanel = lazyOverlay(
+  () => import('../../../ds-bot/src/client/bot-panel.js'),
+  'BotPanel',
+  /\/bot-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 
 const LazyNewChat = lazyOverlay(
@@ -149,7 +149,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       && LazyCommandPalette.isLoaded?.() === true
       && LazyNewChat.isLoaded?.() === true
       && LazyContextMenu.isLoaded?.() === true
-      && SettingsDialog.isLoaded?.() === true
       && LazyMemoryDialog.isLoaded?.() === true
       && LazyGroupSearch.isLoaded?.() === true
     )
@@ -175,8 +174,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
         workspacePreloadRef.current?.()
       } else if (target.closest('.bt-ib-trigger')) {
         LazyInboxPane.preload?.()
-      } else if (target.closest('.bt-account, .bt-account-menu, .dsb-settings')) {
-        preloadSettingsDialog()
       } else if (target.closest('.bt-side-top button, .bt-leftcol-foot-rail button')) {
         LazyCommandPalette.preload?.()
         LazyNewChat.preload?.()
@@ -208,7 +205,6 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       LazyContextMenu.preload?.()
     }, 350, 700)
     const cancel3 = scheduleIdlePreload(() => {
-      preloadSettingsDialog()
       LazyMemoryDialog.preload?.()
       LazyGroupSearch.preload?.()
       workspacePreloadRef.current?.()
@@ -380,7 +376,7 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       name: 'panel', active: shown !== null, notify: shown !== null,
       reset: `${roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id}:${pane.view}:${pane.tab ?? ''}:${pane.side ?? ''}:${pane.task?.botId ?? ''}:${pane.task?.taskId ?? ''}:${pane.fileTab ?? ''}:${workspace?.active ?? ''}`,
       onDismiss: () => actions.closePanel?.(), actions,
-    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), room: layout.room, overlay: layout.panel === 'overlay', roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds, workspace, fileTabs: ui.fileTabs?.[roster.byId[pane.id]?.id ?? roster.roomsById[pane.id]?.id ?? pane.id] ?? NO_TABS })), document.body)) : null,
+    }, createPortal(wrap(h(LazyBotPanel, { pane, leaving: shown === null, covered: coversConversation(ui), roster, actions, useSessions, useSessionStatus, useActivity, useWork, useComputer, useBrowserTabs, useBrowserPages, useBrowserHolds })), document.body)) : null,
     ui.newChat ? h(OverlayBoundary, {
       name: 'new-chat', reset: `${ui.newChat}:${ui.newChatSection ?? ''}`,
       onDismiss: () => (actions.closeNewChat ?? actions.closeOverlay)?.(), actions,

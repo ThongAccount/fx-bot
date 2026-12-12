@@ -280,36 +280,14 @@ export function ContextMenu({ menu, roster, actions, useWork, useSessions, leavi
     : (room ? t('Delete group') : t('Delete'))
   const moveEntry = isTile ? null : sectionMoveEntry(entry, roster, actions)
   const hasSectionSubmenu = Boolean(moveEntry && !Array.isArray(moveEntry))
+  // Only the copy of the conversation id works on fx-bot: pinning, sections,
+  // unread marks, muting, rename, edit, duplicate, main-bot roles, hide and
+  // delete all need an endpoint fx-bot does not serve (docs/web-ui-status.md).
   const groups = [
     [
-      isTile ? null : [entry.pinned ? t('Unpin') : t('Pin'), PinIcon, () => actions.setFlags(menu.id, { pinned: !entry.pinned })],
-      moveEntry,
-      [t('Mark as Unread'), UnreadIcon, () => actions.markUnread(menu.id)],
-      [isMuted(entry.id) ? t('Unmute notifications') : t('Mute notifications'), UnreadIcon, () => toggleMuted(entry.id)],
-    ],
-    [
-      bot ? [t('Rename Bot'), PencilIcon, () => actions.renameBot(bot.id)] : null,
-      bot ? [t('Edit Bot'), GearIcon, () => actions.openSettings('bots', bot.id)] : null,
-      room ? [t('Group settings'), GearIcon, () => actions.openSettings('groups', room.id)] : null,
-      room ? [t('Rename group'), PencilIcon, () => actions.renameBot(room.id)] : null,
-      bot && !isPrivate ? [t('Duplicate'), DuplicateIcon, async () => { const copy = await actions.duplicateBot(bot.id); actions.openSession(copy.id) }] : null,
-      bot && !isMainBot && !isPrivate ? [t('Make Main Bot'), StarLineIcon, () => actions.setMain(bot.id, true)] : null,
-      bot && isMainBot && mainCount > 1 ? [t('Remove Main Bot role'), StarLineIcon, () => actions.setMain(bot.id, false)] : null,
-    ],
-    [
-      [t('Copy conversation as Markdown'), CopyIcon, () => {
-        const part = bot ? currentPart(bot) : menu.id
-        const transcript = transcriptOf(sessionsRef.current, part, bot?.name ?? room?.name ?? t('Bot'), roster.exchangeTurns?.[part])
-        if (transcript) return navigator.clipboard?.writeText(transcript)
-      }],
       [t('Copy conversation ID'), CopyIcon, () => navigator.clipboard?.writeText(bot ? currentPart(bot) : menu.id)],
     ],
-    bot ? (waits?.waits ?? []).map(item => [t('Give up waiting for {name}', { name: item.name ?? t('a Bot') }), SignOutIcon, () => actions.abandonWork(item.id)]) : [],
-    [
-      isMainBot ? null : [t('Hide from sidebar'), HideIcon, () => actions.setFlags(menu.id, { hidden: true })],
-      isMainBot ? null : [deleteLabel, TrashIcon, () => (bot ? actions.deleteBot(bot.id) : actions.deleteRoom(menu.id)), true, false, true],
-    ],
-  ].map(group => group.filter(Boolean)).filter(group => group.length > 0)
+  ]
   const mainMenu = h('div', { ref, className: 'bt-menu', role: 'menu', 'aria-label': t('{name} actions', { name: bot?.name ?? room.name }), style: place, 'data-leaving': leaving || undefined },
     groups.map((group, index) => h(Fragment, { key: index },
       index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,

@@ -56,6 +56,11 @@ export function ShortcutsDialog({
   const mod = mac ? '⌘' : 'Ctrl'
   const shift = mac ? '⇧' : 'Shift'
 
+  const KEEP_IDS = new Set([
+    'palette', 'prev-chat', 'next-chat', 'history-back', 'history-forward',
+    'sidebar', 'details', 'focus-composer', 'shortcuts', 'switch-bot-range',
+    'fixed:mention', 'fixed:send', 'fixed:newline', 'fixed:close-active', 'fixed:esc',
+  ])
   const sections = useMemo(() => {
     const out = []
     const capabilities = { hasSurface, hasBrowser, hasInbox, hasDetails, hasMemory, hasGroupSearch }
@@ -66,6 +71,7 @@ export function ShortcutsDialog({
       for (const def of desktopDefs) {
         if (def.group !== group.id) continue
         if (!isCommandAvailable(def, capabilities)) continue
+        if (!KEEP_IDS.has(def.id)) continue
         const binding = effectiveBinding(def.id, overrides)
         if (!binding) continue
         rows.push({
@@ -102,12 +108,8 @@ export function ShortcutsDialog({
       title: t('Fixed'),
       rows: [
         ...(classic ? [] : [{ id: 'fixed:mention', keys: ['@'], label: t('Mention a Bot') }]),
-        { id: 'fixed:commands', keys: ['/'], label: t('Commands') },
         { id: 'fixed:send', keys: enterToSend ? ['Enter'] : [mod, 'Enter'], label: t('Send message') },
         { id: 'fixed:newline', keys: enterToSend ? [shift, 'Enter'] : ['Enter'], label: t('New line') },
-        { id: 'fixed:stop-esc', keys: ['Esc', 'Esc'], label: t('Stop generating') },
-        { id: 'fixed:approval-allow', keys: ['Enter'], label: t('Approve focused card') },
-        { id: 'fixed:approval-reject', keys: ['Esc'], label: t('Reject focused card') },
         { id: 'fixed:close-active', keys: [mod, 'W'], label: t('Close active tab or overlay') },
         { id: 'fixed:esc', keys: ['Esc'], label: t('Close dialog or menu') },
       ],
@@ -128,13 +130,7 @@ export function ShortcutsDialog({
     header: h('div', { className: 'dsb-shortcuts-head' },
       h('h2', { className: 'dsb-shortcuts-title' }, t('Keyboard shortcuts')),
       h('div', { className: 'dsb-shortcuts-head-actions' },
-        typeof onCustomize === 'function'
-          ? h('button', {
-            type: 'button',
-            className: 'bt-soft bt-soft-sm dsb-shortcuts-customize',
-            onClick: () => { onClose?.(); onCustomize() },
-          }, t('Customize'))
-          : null,
+        null,
         h('button', {
           ref: closeBtn,
           type: 'button',
