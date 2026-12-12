@@ -8,7 +8,6 @@ import { NewChat } from './new-chat.js'
 import { InboxPane } from './inbox.js'
 import { ExchangeDialog } from './exchange.js'
 import { VoiceMode } from './voice.js'
-import { SettingsDialog } from './settings-entry.js'
 import { TelemetryNotice } from './privacy-page.js'
 import { ReleaseNotesDialog } from './release-notes-dialog.js'
 import { ContextMenu } from './context-menu.js'
@@ -262,11 +261,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
       onDismiss: () => actions.closeMenu?.(), actions,
     }, createPortal(h(ContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, useSessions, leaving: menuLeaving }), document.body)) : null,
-    settings ? h(OverlayBoundary, {
-      name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
-      reset: `${settings.page}:${settings.id ?? ''}`,
-      onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving }), document.body)) : null,
+    // No Settings dialog: fx-bot serves no settings channel (docs/web-ui-status.md).
+    null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

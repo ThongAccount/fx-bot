@@ -8,7 +8,6 @@ import { reducedMotion, useLinger } from '../../../ds-bot/src/client/motion.js'
 import { openingModel } from '../../../ds-bot/src/client/opening-model.js'
 import { OverlayBoundary } from '../../../ds-bot/src/client/overlay-boundary.js'
 import { settingsOwnsKeyboard } from '../../../ds-bot/src/client/overlay-hooks.js'
-import { SettingsDialog, preloadSettingsDialog } from './settings-entry-lazy.js'
 import { createChunkLoader, createRetryableLazy, scheduleIdlePreload } from './retryable-lazy.js'
 
 // Matches browser-pane.js PANEL_LINGER_MS (kept inline so browser-pane.js stays lazy).
@@ -416,11 +415,8 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
       onDismiss: () => actions.closeMenu?.(), actions,
     }, createPortal(wrap(h(LazyContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, useSessions, leaving: menuLeaving })), document.body)) : null,
-    settings ? h(OverlayBoundary, {
-      name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
-      reset: `${settings.page}:${settings.id ?? ''}`,
-      onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving }), document.body)) : null,
+    // No Settings dialog: fx-bot serves no settings channel (docs/web-ui-status.md).
+    null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

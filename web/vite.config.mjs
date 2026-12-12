@@ -18,7 +18,6 @@ const compat = name => toVitePath(resolve(here, 'compat', name))
 const EAGER_CSS_SPECS = [
   ['ui/index.js', ['UI_CSS']],
   ['styles.js', ['SHELL_CSS']],
-  ['settings-shell.js', ['SETTINGS_SHELL_CSS']],
   ['sidebar.js', ['SIDEBAR_CSS', 'RETURN_CSS']],
   ['inbox.js', ['INBOX_CSS']],
   ['styles.js', ['CONVERSATION_CSS']],

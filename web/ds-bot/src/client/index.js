@@ -28,7 +28,6 @@ import { DSH_CONVERSATION_CSS, DSH_SHELL_CSS, dshThemeCss } from './styles-dsh.j
 import { installDshAdapter } from './adapter-dsh.js'
 import { lookOf } from './mark.js'
 import { TeamSidebar, YouAvatar, AccountLauncher, FooterAccount, BrandMark, BrandName, BotReturn, SIDEBAR_CSS, RETURN_CSS, holdShellShortcuts } from './sidebar.js'
-import { installSettingsShell, SETTINGS_SHELL_CSS } from './settings-shell.js'
 import { frameLayout, DSH_NARROW } from './frame-layout.js'
 import { installFrameWatch } from './frame-watch.js'
 import { HeaderPill } from './header.js'
@@ -1232,15 +1231,7 @@ export function apply(ctx) {
       for (const off of offs) off()
     }
   }
-  // DS Bot holds the settings seat in every mode, Agent mode included: the bundle patch
-  // turns DSH's own shell off, and this one draws DSH's settings pages in DS Bot's dialog.
-  // Installed after every `actions.*` method is attached so SettingsShell always sees
-  // the complete action bag even on a synchronous mount.
-  ctx.effect(() => {
-    const offStyles = installCompiledStyles(SETTINGS_SHELL_CSS, 'settings-shell')
-    settingsShell = installSettingsShell(ctx, { face, actions, ui, held: settingsShellHeld })
-    return () => { settingsShell?.dispose(); settingsShell = null; offStyles() }
-  }, 'ds-bot: settings shell')
+  // No settings shell: fx-bot serves no settings channel (docs/web-ui-status.md).
   const sidebarInject = () => ({ actions, hooks: { ...face().hooks, botCompletions } })
   const installShell = () => [
     () => { shellSheets += 1; return () => { shellSheets -= 1 } },
