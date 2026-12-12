@@ -211,12 +211,33 @@ separate, narrow tool.
 | `:memory <bot> [query]` | The bot's notes plus the notes shared with its group. |
 | `:newbot <name>` | Create a bot with default instructions and no model. |
 | `:newgroup <name>` | Create a group with the last bot as admin. |
+| `:add <group> <bot>` | Add a bot to a group. No cap on members. |
+| `:remove <group> <bot>` | Remove a bot from a group. |
+| `:mode <group> admin\|all` | Change the group reply mode. |
+| `:admin <group> <bot>` | Make a member the group admin. |
+| `:rmbot <bot>` | Delete a bot, after `yes`. |
+| `:rmgroup <group>` | Delete a group and its log, after `yes`. |
 | `:help` | Show the commands. |
 | `:quit` | Leave. |
 | `<text>` | Send the text to the last group and bot. |
 
 A bot name in the second place of `:post` makes it a direct call. Otherwise the
 rest is the message.
+
+These commands act as you, not as a bot, so they skip the admin rule that
+`manage_group` enforces for the bots. Each one prints one line: what changed, or
+why it refused.
+
+- `:remove` refuses the last member of a group, and refuses the admin until
+  another bot is the admin.
+- `:admin` needs a bot that is already a member. Use `:add` first.
+- `:rmbot` and `:rmgroup` ask for `yes` first, and print what goes: members,
+  sessions, messages and notes. A group delete takes its message log and its
+  sessions rows too. A bot delete keeps its libfx session files under
+  `FX_HOME/sessions` on purpose: the files are not rows, and removing a bot
+  should not delete the record of its old conversations by hand.
+- `:rmbot` refuses a bot that is the admin of a group, because the group would
+  have no admin. Set a new admin first.
 
 `Ctrl+C` closes the agents before the process exits.
 
@@ -229,8 +250,9 @@ opaque bytes, not readable messages. Prompts are stored with the author
 1. `:list` — the seed team: `chief` is the admin of `main`, `coder` is a member.
 2. `:post main Plan a small login page.` — in `admin` mode only chief answers.
 3. `:post main coder Plan a small login page.` — a direct call to coder.
-4. `:newbot writer`, then `:post main Ask chief to add writer to main.` — chief
-   calls `manage_group add_member`, and `:groups` shows three members.
+4. `:newbot writer`, then `:add main writer` — three members, straight away.
+   `:post main Ask chief to add writer to main.` does the same through the
+   tools, with chief calling `manage_group add_member`.
 5. `:post main Ask coder to make side a group with reply mode all.` — the
    admin rule refuses coder until you name the right group.
 6. `:post main Remember that the deadline is Friday, shared with the group.` —
@@ -310,8 +332,8 @@ npm test
 The tests call no model and use no package beyond Node. They check `FX_HOME`
 and `FX_WORK_DIR` resolution, the SQLite session index across a reopen, the
 message log, bots, groups, members and memories in SQL, the seed once only,
-admin enforcement for every group action, the reply-mode rule, the ten tools
-with a fake context, every path refusal, the file size limits, the web host
+admin enforcement for every group action, the user's own team commands, the
+reply-mode rule, the ten tools with a fake context, every path refusal, the file size limits, the web host
 guard before and after a redirect and by DNS answer, the numeric IP forms, and
 that the debug logger writes nothing when `FX_DEBUG` is unset.
 
@@ -329,10 +351,12 @@ src/web.js         the host guard, HTML to text, and the capped GET
 src/tools.js       the ten tools every bot shares
 src/debug.js       FX_DEBUG=1 output: request, events, raw tool arguments
 src/agents.js      one agent per bot, created once or on first use
+src/manage.js      the user's :add, :remove, :mode, :admin, :rmbot, :rmgroup
 src/index.js       the stdin REPL
 test/              dependency-free checks with node:test
 ```
 
 `.env` and `node_modules` are not committed. The app writes nothing else into
 the repo. There are no bot or group files to edit: change them with the tools,
-or with `:newbot` and `:newgroup`.
+or with `:newbot`, `:newgroup`, `:add`, `:remove`, `:mode`, `:admin`, `:rmbot`
+and `:rmgroup`.
