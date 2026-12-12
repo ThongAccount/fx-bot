@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { lastRequest, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
+import { addMember, deleteBotPlan, deleteGroupPlan, removeMember, setAdmin, setMode } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
 
@@ -14,7 +15,7 @@ const app = await import('./agents.js').catch((error) => {
 const { data, getAgent, closeAgents } = app
 
 let last = null // { group, bot } of the last prompt
-let pending = null // a group "all" post that waits for yes
+let pending = null // a job that waits for yes: an "all" post, or a delete
 let closing = false
 
 function out(text) {
@@ -32,6 +33,12 @@ function usage() {
   out('  :memory <bot> [query]     show a bot\'s notes and the notes shared with its group')
   out('  :newbot <name>            create a bot with default instructions')
   out('  :newgroup <name>          create a group with the last bot as admin')
+  out('  :add <group> <bot>        add a bot to a group')
+  out('  :remove <group> <bot>     remove a bot from a group')
+  out('  :mode <group> admin|all   change the group reply mode')
+  out('  :admin <group> <bot>      make a member the group admin')
+  out('  :rmbot <bot>              delete a bot, after yes')
+  out('  :rmgroup <group>          delete a group, after yes')
   out('  :quit                     leave')
   out('  <text>                    send to the last group and bot')
 }
@@ -100,6 +107,18 @@ function checkBot(name) {
     throw new Error(`Unknown bot "${name}". Bots: ${names.length ? names.join(', ') : 'none'}`)
   }
   return bot
+}
+
+/** The folder the session files live in, for the one line after a bot delete. */
+function sessionsDir() {
+  const configured = process.env.FX_SESSIONS_DIR?.trim()
+  return configured ? configured : '<FX_HOME>/sessions'
+}
+
+/** Print a delete plan, and hold the delete until the user types yes. */
+function askDelete(plan) {
+  out(plan.line)
+  if (plan.apply !== null) pending = { kind: 'delete', apply: plan.apply }
 }
 
 /** One session id per group+bot, created with agent.newSessionId() on first use. */
@@ -177,7 +196,7 @@ async function postToGroup(groupName, message) {
   }
   if (group.replyMode === 'all' && targets.length > 1) {
     out(askLine(targets))
-    pending = { group: group.name, bots: targets, message }
+    pending = { kind: 'post', group: group.name, bots: targets, message }
     return
   }
   for (const bot of targets) await promptBot(group.name, bot, message)
@@ -257,8 +276,12 @@ async function handle(line) {
   if (pending) {
     const job = pending
     pending = null
-    if (isYes(text)) await sendToMany(job)
-    else out('Cancelled.')
+    if (!isYes(text)) {
+      out('Cancelled.')
+      return
+    }
+    if (job.kind === 'delete') out(job.apply())
+    else await sendToMany(job)
     return
   }
 
@@ -321,6 +344,60 @@ async function handle(line) {
     case ':newgroup':
       newGroup(rest[0])
       break
+    case ':add': {
+      const [group, bot] = rest
+      if (!group || !bot) {
+        out('Usage: :add <group> <bot>')
+        return
+      }
+      out(addMember(data, group, bot))
+      break
+    }
+    case ':remove': {
+      const [group, bot] = rest
+      if (!group || !bot) {
+        out('Usage: :remove <group> <bot>')
+        return
+      }
+      out(removeMember(data, group, bot))
+      break
+    }
+    case ':mode': {
+      const [group, mode] = rest
+      if (!group || !mode) {
+        out('Usage: :mode <group> admin|all')
+        return
+      }
+      out(setMode(data, group, mode))
+      break
+    }
+    case ':admin': {
+      const [group, bot] = rest
+      if (!group || !bot) {
+        out('Usage: :admin <group> <bot>')
+        return
+      }
+      out(setAdmin(data, group, bot))
+      break
+    }
+    case ':rmbot': {
+      const bot = rest[0]
+      if (!bot) {
+        out('Usage: :rmbot <bot>')
+        return
+      }
+      askDelete(deleteBotPlan(data, bot, { sessions: sessionsDir() }))
+      break
+    }
+    case ':rmgroup': {
+      const group = rest[0]
+      if (!group) {
+        out('Usage: :rmgroup <group>')
+        return
+      }
+      askDelete(deleteGroupPlan(data, group))
+      break
+    }
     case ':help':
       usage()
       break
