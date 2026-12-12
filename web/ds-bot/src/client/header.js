@@ -412,7 +412,9 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     document.body.dataset.btRoom = ''
     return () => { delete document.body.dataset.btRoom }
   }, [isRoomHeader])
-  const memoryNotice = !away && notice && changed !== null && roster.memory !== false
+  // No memory screen behind the pill: fx-bot keeps notes but serves no memory view
+  // (docs/web-ui-status.md).
+  const memoryNotice = false
   const showGoal = room !== undefined && !away && (goal !== undefined || goalCompose)
   const showApprovals = approvalTargetId !== undefined && !away && approvals.length > 0
   const useReadConn = useConnection ?? noConn
@@ -546,12 +548,8 @@ export function HeaderPill({ sessionId, useRoster, useSessions, useSessionStatus
     showIsland ? h(GoalIsland, { room, goal, view, open: goalOpen, composing: goalCompose, approvalPod, approvalOpen, approvalsCount: approvals.length, extraPods, extraOpen, onCloseExtra: () => setOpenExtraPod(null), roomWork, roster, actions, pill }) : pill,
     cleanHistory ? h(InlineCleanHistory, { key: `clean-history:${sessionId}`, sessionId, headRef, roster, actions, useUi, onMountedChange: setCleanHistoryMounted }) : null,
     h('span', { className: 'bt-sr', role: 'status' }, memoryNotice ? t('Memory updated') : ''),
-    room !== undefined && !away
-      ? h('button', {
-        type: 'button', className: 'bt-icon-btn bt-head-search', 'aria-label': t('Search this group'), title: t('Search this group'),
-        onClick: () => actions.openGroupSearch(room.id),
-      }, h(SearchIcon))
-      : null,
+    // No group search: fx-bot serves no group-search endpoint (docs/web-ui-status.md).
+    null,
     h(NewMessagePills, { key: sessionId, sessionId, headRef, useSessions, useUi, useTurnClock }),
     h(ActivityIndicator, { key: `activity:${sessionId}`, sessionId, away, useRoster, useSessionStatus, useSession, useLive, useWork, actions }))
 }

@@ -2968,24 +2968,8 @@ export const Composer = memo(function Composer({
       subtle: true,
     }) : null,
     h(ComposerVoice, { sessionId, inputActions, actions, useUi, useRoster, voiceChat: !isAgentChat, disabled }),
-    running && typeof onStop === 'function' ? h('button', {
-      type: 'button',
-      className: 'dsb-stop',
-      disabled: stopping,
-      'aria-busy': stopping || undefined,
-      'aria-label': t('Stop generating'),
-      title: t('Stop generating'),
-      onClick: () => { void stop() },
-    }, h(StopIcon)) : null,
-    showContinueButton ? h('button', {
-      type: 'button',
-      className: 'dsb-continue-btn',
-      disabled: continuingFailure,
-      'aria-busy': continuingFailure || undefined,
-      onClick: () => { void triggerContinueFailure() },
-    }, continuingFailure
-      ? (retryableFailure?.paused ? t('Continuing…') : t('Retrying…'))
-      : (retryableFailure?.paused ? t('Continue') : t('Retry'))) : null,
+    // No Stop and no Retry: fx-bot cannot cancel or resume a turn
+    // (docs/web-ui-status.md).
     h('button', {
       type: 'button',
       className: 'dsb-send',

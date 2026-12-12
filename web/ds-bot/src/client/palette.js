@@ -128,17 +128,8 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
   const browserTargetId = inAgentMode ? 'classic' : activeBotId
   const canToggleBrowser = roster.browser !== false && (typeof actions.toggleBrowser === 'function' || typeof actions.openBrowser === 'function')
   const commands = [
-    {
-      key: 'cmd:new',
-      icon: h(PlusIcon),
-      title: t('New chat'),
-      shortcut: 'new-chat',
-      run: () => (inAgentMode && typeof actions.createClassicSession === 'function'
-        ? actions.createClassicSession()
-        : actions.openNewChat('new')),
-    },
-    { key: 'cmd:bot', icon: h(PlusIcon), title: t('Create Bot'), run: () => actions.openNewChat('create') },
-    { key: 'cmd:group', icon: h(PeopleIcon), title: t('Create group chat'), run: () => actions.openNewChat('group') },
+    // fx-bot has no new-chat, create-bot or create-group flow, so the palette lists
+    // none of them (docs/web-ui-status.md).
     // fx-bot has no inbox, Classic Agent mode, browser or settings channel, so the
     // palette lists none of them (docs/web-ui-status.md).
     typeof actions.openShortcuts === 'function'

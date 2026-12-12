@@ -385,6 +385,9 @@ export function ComposerVoice({ sessionId, inputActions, actions, useUi, useRost
     insertIntoComposer(`${draft.text}\n\n`)
   }, [draft?.token])
   if (sessionId === undefined) return null
+  // fx-bot has no speech or voice backend, so this control draws nothing
+  // (docs/web-ui-status.md).
+  return null
   // With DSH Web's Voice Input UI plugin on, its own microphone sits in this composer.
   // DS Bot's own desktop window provides no separate DSH UI mic, so it keeps this button
   // and routes dictation straight through the host speech controller.
@@ -558,6 +561,9 @@ export function ComposerPlus({ sessionId, inputActions, useInput, useRoster, act
     setOpen(null)
     actions.composeGoal(room.id)
   }
+  // fx-bot has no attachments, chat references, goals or scheduled tasks, so the
+  // composer's Add menu is not drawn (docs/web-ui-status.md).
+  return null
   return h(Fragment, null,
     h('button', {
       ref: button, type: 'button', className: 'bt-plus', 'aria-label': t('Add'), title: t('Add'),
