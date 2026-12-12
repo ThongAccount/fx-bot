@@ -1,0 +1,488 @@
+// The compatibility layer for the vendored DS-Bot window.
+//
+// The window speaks one small channel: `POST /api/bot` with `{endpoint, payload}`,
+// a live feed at `GET /api/bot/feed`, and a Session follow at `GET /api/bot/session`.
+// This module answers those calls from the fx-bot store and the libfx reply engine.
+// It does not use DS Bot's backend or DeepSeek Harness.
+
+import { newTurnId } from './context.js'
+import { replyTargets } from './reply.js'
+import { resolvedModel } from './team.js'
+
+const COLOR_COUNT = 8
+const COLORS = ['#7c5cff', '#0f9d8a', '#d4772b', '#2f6fdb', '#c2456b', '#6b8e23', '#8e44ad', '#0e8a9e']
+const ITEM_LIMIT = 200
+
+function fail(code, message) {
+  const error = new Error(message ?? code)
+  error.code = code
+  return error
+}
+
+function colorFor(name) {
+  let hash = 2166136261
+  for (let i = 0; i < name.length; i += 1) {
+    hash ^= name.charCodeAt(i)
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  return COLORS[hash % COLOR_COUNT]
+}
+
+function ms(value) {
+  const time = Date.parse(value)
+  return Number.isFinite(time) ? time : Date.now()
+}
+
+/** `dm-<bot>` holds one bot's own chat rows; its name fits the store's name rule. */
+export function dmGroupName(bot) {
+  return `dm-${bot}`
+}
+
+function sessionKey(kind, name) {
+  return `${kind}:${name}`
+}
+
+export function parseSessionKey(value) {
+  if (typeof value !== 'string') return null
+  const at = value.indexOf(':')
+  if (at <= 0) return null
+  const kind = value.slice(0, at)
+  const name = value.slice(at + 1)
+  if (name === '' || (kind !== 'room' && kind !== 'dm')) return null
+  return { kind, name }
+}
+
+function previewOf(text) {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
+  return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat
+}
+
+/** One bot entry in the roster, in the shape the window reads. */
+function botEntry(data, bot) {
+  const group = dmGroupName(bot.name)
+  const row = data.getGroup(group) ? data.messageRows(group, { limit: 1 }).at(-1) : undefined
+  return {
+    id: bot.name,
+    name: bot.name,
+    model: resolvedModel(bot),
+    sessionId: sessionKey('dm', bot.name),
+    parts: [],
+    color: colorFor(bot.name),
+    avatar: { shape: 'circle', color: colorFor(bot.name) },
+    unread: 0,
+    lastAt: row ? ms(row.createdAt) : 0,
+    preview: row ? previewOf(row.text) : '',
+  }
+}
+
+/** One group entry in the roster, in the shape the window reads. */
+function roomEntry(data, group) {
+  const rows = data.messageRows(group.name, { limit: 1 })
+  const last = rows.at(-1)
+  const members = data.listMembers(group.name).map((row) => row.bot)
+  return {
+    id: group.name,
+    name: group.name,
+    members,
+    sessionId: sessionKey('room', group.name),
+    ownParts: [],
+    parts: [],
+    mode: group.replyMode,
+    color: colorFor(group.name),
+    avatar: { shape: 'circle', color: colorFor(group.name) },
+    unread: 0,
+    lastAt: last ? ms(last.createdAt) : 0,
+    preview: last ? previewOf(last.text) : '',
+  }
+}
+
+/** The whole roster, as `POST api/bot {endpoint:'state'}` returns it. */
+export function statePayload(data, revision = 1) {
+  const bots = data.listBots().map((bot) => botEntry(data, bot))
+  const rooms = data.listGroups()
+    .filter((group) => !group.name.startsWith('dm-'))
+    .map((group) => roomEntry(data, group))
+  return {
+    revision,
+    liveKey: `fx-${revision}`,
+    workspaceId: null,
+    mainBotId: bots[0]?.id ?? null,
+    mainBotIds: [],
+    bots,
+    rooms,
+    agents: [],
+    sections: [],
+    privateArchives: [],
+    exchangeTurns: {},
+    questions: {},
+    views: {},
+    resolvedViews: {},
+    closedCards: {},
+    btwCards: {},
+    sideChats: {},
+    secrets: [],
+    secretStore: {},
+    capabilities: [],
+    capabilityStatuses: {},
+    phone: null,
+    secretRequests: {},
+    connectorRequests: {},
+    mailRequests: {},
+    imStatus: {},
+    imVia: {},
+    apiVia: {},
+    memoryReviews: {},
+    learning: {},
+    learningSettled: {},
+    botTails: {},
+    inbox: null,
+    plugins: null,
+    models: [],
+    defaultModel: null,
+    modelsKey: 'fx-models',
+    prefs: {},
+    ready: true,
+  }
+}
+
+function uniqueUserRows(rows) {
+  const seen = new Set()
+  const out = []
+  for (const row of rows) {
+    if (!row.author.startsWith('you:')) {
+      out.push(row)
+      continue
+    }
+    const key = row.turnId ?? `id:${row.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(row)
+  }
+  return out
+}
+
+/** The group log as `room-chat` items, oldest first. */
+export function roomChatPage(data, groupName, { limit = ITEM_LIMIT } = {}) {
+  const group = data.getGroup(groupName)
+  if (!group) throw fail('bot/not-found', `no such group "${groupName}"`)
+  const rows = uniqueUserRows(data.messageRows(groupName, { limit }))
+  const items = []
+  for (const row of rows) {
+    const time = ms(row.createdAt)
+    if (row.author.startsWith('you:')) {
+      items.push({
+        id: `u${row.id}`,
+        kind: 'user',
+        text: row.text,
+        time,
+        sessionId: sessionKey('room', groupName),
+        durable: true,
+        seq: row.id,
+      })
+    } else {
+      items.push({
+        id: `b${row.id}`,
+        kind: 'bot',
+        botId: row.author,
+        name: row.author,
+        color: colorFor(row.author),
+        text: row.text,
+        time,
+        sessionId: sessionKey('room', groupName),
+        seq: row.id,
+      })
+    }
+  }
+  return {
+    items,
+    cursor: null,
+    tip: { sessionId: sessionKey('room', groupName) },
+    incremental: false,
+  }
+}
+
+/**
+ * One bot's own chat as session events: the same DSH event names the vendored
+ * transcript reads, built from fx-bot message rows and tool calls.
+ */
+export function sessionEvents(data, bot, { limit = ITEM_LIMIT } = {}) {
+  const group = dmGroupName(bot)
+  if (!data.getGroup(group)) return { events: [], turns: 0 }
+  const rows = uniqueUserRows(data.messageRows(group, { limit }))
+  const byTurn = new Map()
+  for (const row of rows) {
+    const key = row.turnId ?? `id:${row.id}`
+    if (!byTurn.has(key)) byTurn.set(key, [])
+    byTurn.get(key).push(row)
+  }
+  const events = []
+  let seq = 0
+  let turn = 0
+  for (const [turnId, turnRows] of byTurn) {
+    turn += 1
+    const first = turnRows[0]
+    events.push({
+      seq: seq++,
+      type: 'turn/start',
+      time: ms(first.createdAt),
+      data: { turn },
+    })
+    for (const row of turnRows) {
+      if (!row.author.startsWith('you:')) continue
+      events.push({
+        seq: seq++,
+        type: 'user/message',
+        time: ms(row.createdAt),
+        data: { turn, source: { kind: 'user' }, content: [{ type: 'text', text: row.text }] },
+      })
+    }
+    const calls = turnId ? data.toolCallsForTurn(group, turnId) : []
+    const callBlocks = calls.map((call, index) => {
+      let args
+      try { args = JSON.parse(call.args) } catch { args = call.args }
+      return { id: `call-${turnId}-${index}`, type: 'tool-call', name: call.name, arguments: args, call }
+    })
+    events.push({ seq: seq++, type: 'step/start', time: ms(turnRows.at(-1).createdAt), data: { turn, step: 0 } })
+    for (const row of turnRows) {
+      if (row.author.startsWith('you:')) continue
+      const content = [
+        ...callBlocks.map((block) => ({ id: block.id, type: block.type, name: block.name, arguments: block.arguments })),
+        { type: 'text', text: row.text },
+      ]
+      events.push({
+        seq: seq++,
+        type: 'assistant/message',
+        time: ms(row.createdAt),
+        data: { turn, step: 0, message: { content } },
+      })
+    }
+    for (const block of callBlocks) {
+      events.push({
+        seq: seq++,
+        type: 'tool/result',
+        time: ms(block.call.createdAt),
+        data: {
+          turn,
+          step: 0,
+          message: {
+            source: { callId: block.id },
+            content: [{ type: 'text', text: block.call.ok ? 'ok' : 'failed' }],
+            isError: block.call.ok !== true,
+          },
+        },
+      })
+    }
+    events.push({ seq: seq++, type: 'step/end', time: ms(turnRows.at(-1).createdAt), data: { turn, step: 0 } })
+    events.push({
+      seq: seq++,
+      type: 'turn/end',
+      time: ms(turnRows.at(-1).createdAt),
+      data: { turn, reason: { kind: 'completed' } },
+    })
+  }
+  return { events, turns: turn }
+}
+
+function snapshotFrame(sessionId, events) {
+  return {
+    type: 'snapshot',
+    header: { id: sessionId },
+    cursor: events.length === 0 ? -1 : events.at(-1).seq,
+    hasMore: false,
+    records: events.map((event) => ({ event })),
+    projections: { asOfSeq: events.length === 0 ? -1 : events.at(-1).seq },
+  }
+}
+
+function mentionTargets(members, text) {
+  const named = new Set()
+  const re = /@([a-z0-9][a-z0-9_-]{0,31})/gi
+  let match
+  while ((match = re.exec(text)) !== null) {
+    const name = members.find((bot) => bot.toLowerCase() === match[1].toLowerCase())
+    if (name) named.add(name)
+  }
+  return named.size > 0 ? members.filter((bot) => named.has(bot)) : null
+}
+
+/**
+ * The window-facing service. `run` is the same async reply generator the plain
+ * page uses; `change` wakes anything that reads the roster revision.
+ */
+export function createCompat({ data, run, onRevision = () => {} }) {
+  let revision = 1
+  let idle = Promise.resolve()
+  const listeners = new Set()
+  const feedListeners = new Set()
+
+  const bump = () => {
+    revision += 1
+    onRevision(revision)
+  }
+
+  const emitFeed = (event, payload) => {
+    for (const send of feedListeners) {
+      try { send(event, payload) } catch { /* a closed stream */ }
+    }
+  }
+
+  const emitSession = (sessionId, event) => {
+    for (const send of listeners) {
+      if (send.sessionId !== sessionId) continue
+      try { send.write(event) } catch { /* a closed stream */ }
+    }
+  }
+
+  const appendSessionEvent = (sessionId, event) => {
+    for (const send of listeners) {
+      if (send.sessionId !== sessionId) continue
+      try {
+        send.write({ type: 'event', event })
+        send.cursor = event.seq
+      } catch { /* a closed stream */ }
+    }
+  }
+
+  function ensureDmGroup(bot) {
+    const group = dmGroupName(bot)
+    if (data.getGroup(group)) return group
+    data.createGroup({ name: group, adminBot: bot, replyMode: 'admin' })
+    return group
+  }
+
+  function startTurn({ group, bots, text }) {
+    const turnId = newTurnId()
+    for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
+    const task = (async () => {
+      try {
+        for await (const reply of run({ group, bots, message: text, turnId })) {
+          emitFeed('room', { roomId: group })
+          const dm = bots.length === 1 ? ensureDmGroup(bots[0]) : null
+          if (dm !== null && dm === group) {
+            const events = sessionEvents(data, bots[0]).events
+            const lastSeq = events.at(-1)?.seq ?? 0
+            if (reply.text) {
+              appendSessionEvent(sessionKey('dm', bots[0]), {
+                seq: lastSeq,
+                type: 'assistant/message',
+                time: Date.now(),
+                data: { turn: 0, step: 0, message: { content: [{ type: 'text', text: reply.text }] } },
+              })
+            }
+          }
+        }
+      } catch (error) {
+        emitFeed('error', { code: 'bot/error', message: error?.message ?? String(error) })
+      } finally {
+        bump()
+        emitFeed('room', { roomId: group })
+      }
+    })()
+    idle = idle.then(() => task).catch(() => {})
+    return turnId
+  }
+
+  async function rpc(endpoint, payload) {
+    const body = payload ?? {}
+    switch (endpoint) {
+      case 'state':
+        return statePayload(data, revision)
+      case 'room-chat': {
+        const roomId = typeof body.roomId === 'string' ? body.roomId : ''
+        return roomChatPage(data, roomId)
+      }
+      case 'session-page':
+        return { records: [], hasMore: false, cursor: -1 }
+      case 'send': {
+        const key = parseSessionKey(body.sessionId)
+        if (key === null) throw fail('bot/invalid', 'unknown session')
+        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        if (text === '') throw fail('bot/invalid', 'text must not be empty')
+        if (key.kind === 'room') {
+          const group = data.getGroup(key.name)
+          if (!group) throw fail('bot/not-found', `no such group "${key.name}"`)
+          const members = data.listMembers(group.name).map((row) => row.bot)
+          const named = mentionTargets(members, text)
+          const targets = named ?? replyTargets({ adminBot: group.adminBot, replyMode: group.replyMode, members })
+          if (targets.length === 0) throw fail('bot/refused', 'the group has no members')
+          startTurn({ group: group.name, bots: targets, text })
+          return true
+        }
+        const bot = data.getBot(key.name)
+        if (!bot) throw fail('bot/not-found', `no such bot "${key.name}"`)
+        startTurn({ group: ensureDmGroup(bot.name), bots: [bot.name], text })
+        return true
+      }
+      case 'stop-chat':
+        return true
+      case 'set-prefs':
+        return null
+      case 'session-model':
+      case 'session-permissions':
+      case 'session-controls':
+      case 'session-feedback':
+        return null
+      default:
+        throw fail('bot/not-found', `fx-bot does not serve "${endpoint}" yet`)
+    }
+  }
+
+  function openFeed(res) {
+    const send = (event, payload) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload ?? {})}\n\n`)
+    }
+    feedListeners.add(send)
+    send('hello', { boot: 'fx', feedSeq: 0, resumed: false })
+    const timer = setInterval(() => res.write(': keepalive\n\n'), 20_000)
+    return () => {
+      clearInterval(timer)
+      feedListeners.delete(send)
+    }
+  }
+
+  function openSession(res, sessionId) {
+    const key = parseSessionKey(sessionId)
+    if (key === null) return null
+    let events = []
+    if (key.kind === 'dm') {
+      const bot = data.getBot(key.name)
+      if (!bot) return null
+      ensureDmGroup(bot.name)
+      events = sessionEvents(data, bot.name).events
+    } else if (key.kind === 'room') {
+      events = []
+    }
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    res.write('retry: 3000\n\n')
+    res.write(`event: frame\ndata: ${JSON.stringify(snapshotFrame(sessionId, events))}\n\n`)
+    const entry = {
+      sessionId,
+      cursor: events.length === 0 ? -1 : events.at(-1).seq,
+      write(event) { res.write(`event: frame\ndata: ${JSON.stringify(event)}\n\n`) },
+    }
+    listeners.add(entry)
+    const timer = setInterval(() => res.write(': keepalive\n\n'), 20_000)
+    return () => {
+      clearInterval(timer)
+      listeners.delete(entry)
+    }
+  }
+
+  return {
+    rpc,
+    openFeed,
+    openSession,
+    revision: () => revision,
+    waitIdle: () => idle,
+    close() {
+      for (const send of feedListeners) send('error', { code: 'bot/stale', message: 'server closing' })
+      feedListeners.clear()
+      listeners.clear()
+    },
+  }
+}

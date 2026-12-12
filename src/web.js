@@ -4,14 +4,18 @@
 // Node built-ins only, no dependency and no build step.
 
 import { createServer } from 'node:http'
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { extname, join, normalize } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { newTurnId } from './context.js'
+import { createCompat } from './dscompat.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url))
+const DIST_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url))
 const MAX_TEXT_BYTES = 8 * 1024
 const MAX_BODY_BYTES = 16 * 1024
 const DEFAULT_LIMIT = 60
@@ -21,6 +25,14 @@ const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.map': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
 }
 
 function sendJson(res, status, body) {
@@ -207,6 +219,27 @@ export function buildBot(data, name) {
   }
 }
 
+/**
+ * A file from the built vendored window. A path without an extension falls back
+ * to the app's index, so a deep link still opens the window.
+ */
+async function serveDist(res, pathname) {
+  const relative = normalize(pathname).replace(/^([/\\])+/, '')
+  if (relative.startsWith('..')) return false
+  const file = join(DIST_DIR, relative === '' ? 'index.html' : relative)
+  try {
+    const body = await readFile(file)
+    res.writeHead(200, {
+      'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
+      'cache-control': extname(file) === '.html' ? 'no-store' : 'public, max-age=3600',
+    })
+    res.end(body)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function serveFile(res, name) {
   let body
   try {
@@ -287,13 +320,51 @@ async function route(app, req, res) {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const parts = url.pathname.split('/').filter(Boolean)
 
-  if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+  // The vendored window's channel.
+  if (url.pathname === '/api/bot' && req.method === 'POST') {
+    if (!app.compat) return fail(res, 404, 'the bot channel is not on')
+    const body = await readJson(req)
+    const endpoint = typeof body.endpoint === 'string' ? body.endpoint : ''
+    if (endpoint === '') return fail(res, 400, 'endpoint must be a non-empty string')
+    try {
+      const value = await app.compat.rpc(endpoint, body.payload)
+      return sendJson(res, 200, { ok: true, value: value ?? null })
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : 'bot/error'
+      return sendJson(res, 200, { ok: false, error: { code, message: error?.message ?? 'the request failed' } })
+    }
+  }
+  // The vendored window asks for extra interface plugins; fx-bot serves none.
+  if (url.pathname === '/api/ui-plugins/manifest' && req.method === 'GET') {
+    return sendJson(res, 200, { plugins: [] })
+  }
+  if (url.pathname === '/api/bot/feed' && req.method === 'GET') {
+    if (!app.compat) return fail(res, 404, 'the bot channel is not on')
+    const stop = app.compat.openFeed(res)
+    req.once('close', stop)
+    return
+  }
+  if (url.pathname === '/api/bot/session' && req.method === 'GET') {
+    if (!app.compat) return fail(res, 404, 'the bot channel is not on')
+    const stop = app.compat.openSession(res, url.searchParams.get('id') ?? '')
+    if (stop === null) return fail(res, 404, 'no such session')
+    req.once('close', stop)
+    return
+  }
+
+  if (req.method === 'GET' && (url.pathname === '/simple' || url.pathname === '/simple/')) {
     return serveFile(res, 'index.html')
   }
   if (req.method === 'GET' && parts.length === 1 && (parts[0] === 'app.css' || parts[0] === 'app.js')) {
     return serveFile(res, parts[0])
   }
-  if (parts[0] !== 'api') return fail(res, 404, `no route for ${url.pathname}`)
+  if (parts[0] !== 'api') {
+    if (req.method === 'GET' && app.distDir !== false && (await serveDist(res, url.pathname))) return
+    if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      return serveFile(res, 'index.html')
+    }
+    return fail(res, 404, `no route for ${url.pathname}`)
+  }
 
   if (req.method === 'GET' && parts.length === 2 && parts[1] === 'state') {
     return sendJson(res, 200, buildState(app.data, app.seen))
@@ -359,9 +430,9 @@ async function handle(app, req, res) {
  * The app object: `handle(req, res)` is the request handler, `seen` holds one
  * read marker per group in memory. `run` is an async generator of bot replies.
  */
-export function createApp({ data, run, seen = new Map() }) {
+export function createApp({ data, run, seen = new Map(), compat = null, distDir = true }) {
   if (typeof run !== 'function') throw new Error('createApp needs a run function')
-  const app = { data, run, seen }
+  const app = { data, run, seen, compat, distDir }
   app.handle = (req, res) => handle(app, req, res)
   return app
 }
@@ -376,12 +447,28 @@ function startServer(app, port, host) {
   })
 }
 
+function ensureDist() {
+  if (existsSync(join(DIST_DIR, 'index.html'))) return
+  if (process.env.FX_WEB_SKIP_BUILD === '1') return
+  console.log('fx-bot web: building the interface (first run only)')
+  try {
+    execFileSync(process.execPath, [fileURLToPath(new URL('../scripts/build-web.mjs', import.meta.url))], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      stdio: 'inherit',
+    })
+  } catch {
+    console.warn('fx-bot web: the interface build failed; the plain page is still at /simple')
+  }
+}
+
 async function main() {
+  ensureDist()
   const [{ data, getAgent, closeAgents }, { askTurn }] = await Promise.all([
     import('./agents.js'),
     import('./engine.js'),
   ])
   const run = (turn) => askTurn({ data, getAgent, ...turn })
+  const compat = createCompat({ data, run })
   const seen = new Map()
 
   // Start with the log already read, so unread counts mean "since this page opened".
@@ -392,13 +479,14 @@ async function main() {
 
   const asked = Number.parseInt(process.env.FX_WEB_PORT ?? '', 10)
   const port = Number.isInteger(asked) && asked > 0 && asked < 65536 ? asked : 3000
-  const { server } = await startServer(createApp({ data, run, seen }), port, process.env.FX_WEB_HOST || '0.0.0.0')
+  const { server } = await startServer(createApp({ data, run, seen, compat }), port, process.env.FX_WEB_HOST || '0.0.0.0')
   console.log(`fx-bot web on http://localhost:${server.address().port}`)
 
   let closing = false
   const shutdown = async () => {
     if (closing) return
     closing = true
+    compat.close()
     server.close()
     try {
       await closeAgents()
