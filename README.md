@@ -179,33 +179,38 @@ change or a new bot is not, and those tools say `idempotent: false`.
   member answers, one after another, but only after you type `yes`. `chain` is
   another name for `all`; the tables always hold `all`, and `:groups` and
   `:list` show `all`.
-- In `all` mode the turn is sequential. The admin answers first, then the other
-  members by join order. Every bot of the turn shares one turn id (`turn_id` in
-  `messages` and in `group_tool_calls`), so a bot can see the bots before it in
-  the same turn.
+- Every reply of a turn shares one turn id (`turn_id` in `messages` and in
+  `group_tool_calls`), so a reply can read the earlier replies of the same turn.
+- The reply mode decides only who replies, not what a reply can read. The block
+  below is on in every mode, with no flag to turn it off.
 
 ## What a bot sees in a turn
 
-In `all` mode a bot gets one short block at the top of its prompt. It holds only
-what the bots before it in the same turn replied and called: a reply cut at 2000
-chars, and one line per tool call with the name, the arguments cut at 300 chars
-and `ok` or `refused`.
+Every reply gets one short block at the top of its prompt, in every mode: `admin`,
+`all`, a `:post <group> <bot> <message>` straight to one bot, and the plain
+`<text>` path. It holds only what the earlier replies of the same turn said and
+called: a reply cut at 2000 chars, and one line per tool call with the name, the
+arguments cut at 300 chars and `ok` or `refused`.
 
-The bots before it do not get its reply, a bot that runs first gets no block,
-and a tool result never goes into the block: no file contents, no web page text,
-no error text. Each bot still reads its own tool results as usual.
+A turn with one bot has no earlier rows, so it gets no block. A bot that replies
+first in its turn gets no block. A bot that replies after another bot's reply,
+in any mode, gets the block.
+
+The earlier bots do not get its reply, and a tool result never goes into the
+block: no file contents, no web page text, no error text. Each bot still reads
+its own tool results as usual.
 
 ```
-[group lab, turn t1a2b3c4, you are 2 of 2]
+[group lab, turn t1a2b3c4]
 Earlier in this turn:
 - chief: plan.md is written. coder, check the login page.
   called write_file({"path":"plan.md","content":"# Plan\n"}) -> ok
   called read_file({"path":"../secret"}) -> refused
 ```
 
-Then one blank line, then your message exactly as you typed it. The whole block
-stops at 4 KiB: it keeps the latest bots' entries and adds `(earlier entries
-cut)` when something had to go.
+Then one blank line, then your message exactly as you typed it. The block
+appears once, at the top. The whole block stops at 4 KiB: it keeps the latest
+bots' entries and adds `(earlier entries cut)` when something had to go.
 
 ## Safety
 
@@ -235,7 +240,7 @@ separate, narrow tool.
 | `:list` | Bots, groups, each admin and reply mode, members, and whether a session exists. |
 | `:bots` | The bots and their models. |
 | `:groups` | The groups, their admin, reply mode and members. |
-| `:post <group> <message>` | Send to the group: the admin, or every member after `yes` in `all` mode. |
+| `:post <group> <message>` | Send to the group: the admin, or every member after `yes` in `all` mode. The mode picks the bots; the block is the same in every mode. |
 | `:post <group> <bot> <message>` | Send straight to one bot's session. |
 | `:history <group> <bot>` | Print the stored conversation, then one short line per tool call. |
 | `:memory <bot> [query]` | The bot's notes plus the notes shared with its group. |
