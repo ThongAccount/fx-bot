@@ -44,11 +44,13 @@ export function removeMember(data, groupName, botName) {
 export function setMode(data, groupName, mode) {
   const group = data.getGroup(groupName)
   if (!group) return `no such group "${groupName}"`
-  if (mode !== 'admin' && mode !== 'all') return 'mode must be admin or all'
-  if (group.replyMode === mode) return `${group.name} already answers in ${mode} mode`
+  // `chain` is another name for `all`; the tables always hold `all`.
+  const wanted = mode === 'chain' ? 'all' : mode
+  if (wanted !== 'admin' && wanted !== 'all') return 'mode must be admin, all or chain'
+  if (group.replyMode === wanted) return `${group.name} already answers in ${wanted} mode`
 
-  data.setGroupReplyMode(group.name, mode)
-  return `${group.name} now answers in ${mode} mode`
+  data.setGroupReplyMode(group.name, wanted)
+  return `${group.name} now answers in ${wanted} mode`
 }
 
 export function setAdmin(data, groupName, botName) {

@@ -124,7 +124,7 @@ export function makeTools({ data, workDir }) {
     return group
   }
 
-  return [
+  const tools = [
     {
       name: 'post_to_group',
       description:
@@ -424,7 +424,11 @@ export function makeTools({ data, workDir }) {
           },
           group: { type: 'string', description: 'Group name.' },
           bot: { type: 'string', description: 'The bot to add, remove, or make admin.' },
-          reply_mode: { type: 'string', enum: ['admin', 'all'], description: 'How the group answers.' },
+          reply_mode: {
+            type: 'string',
+            enum: ['admin', 'all', 'chain'],
+            description: 'How the group answers. "chain" and "all" are the same.',
+          },
         },
         required: ['action'],
         additionalProperties: false,
@@ -554,4 +558,51 @@ export function makeTools({ data, workDir }) {
       }),
     },
   ]
+
+  /** One row per call for the turn context. Never a result, never a file. */
+  function record(name, input, context, ok) {
+    const group = callerGroup(context)
+    const bot = callerName(context)
+    const turnId = context?.context?.turnId
+    if (group === null || bot === 'unknown' || typeof turnId !== 'string' || turnId === '') return
+    try {
+      data.addToolCall({ group, bot, turnId, name, args: JSON.stringify(input ?? {}), ok })
+    } catch {
+      // A log row must never break a tool call.
+    }
+  }
+
+  /** Record the call after it runs, and mark a `safe()` refusal as not ok. */
+  function recordedTool(tool) {
+    const run = tool.execute
+    return {
+      ...tool,
+      async execute(input, context) {
+        let ok = true
+        try {
+          const result = await run(input, context)
+          ok = !refusedResult(result)
+          return result
+        } catch (error) {
+          ok = false
+          throw error
+        } finally {
+          record(tool.name, input, context, ok)
+        }
+      },
+    }
+  }
+
+  return tools.map(recordedTool)
+}
+
+/** A `safe()` tool answers a refusal with JSON `{"ok":false,...}`. */
+function refusedResult(result) {
+  if (typeof result !== 'string') return false
+  try {
+    const parsed = JSON.parse(result)
+    return parsed !== null && typeof parsed === 'object' && parsed.ok === false
+  } catch {
+    return false
+  }
 }

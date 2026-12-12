@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
-import { lastRequest, logEvent, logNoToolCall, toolInputMark } from './debug.js'
+import { newTurnId, promptText } from './context.js'
+import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { addMember, deleteBotPlan, deleteGroupPlan, removeMember, setAdmin, setMode } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
+import { runTurn } from './turn.js'
 
 // Loaded here so a refused FX_HOME ends with one clear line, not a stack trace.
 const app = await import('./agents.js').catch((error) => {
@@ -35,7 +37,7 @@ function usage() {
   out('  :newgroup <name>          create a group with the last bot as admin')
   out('  :add <group> <bot>        add a bot to a group')
   out('  :remove <group> <bot>     remove a bot from a group')
-  out('  :mode <group> admin|all   change the group reply mode')
+  out('  :mode <group> admin|all|chain   change the group reply mode')
   out('  :admin <group> <bot>      make a member the group admin')
   out('  :rmbot <bot>              delete a bot, after yes')
   out('  :rmgroup <group>          delete a group, after yes')
@@ -130,33 +132,39 @@ async function sessionIdFor(group, bot) {
   return { sessionId, created: true }
 }
 
-async function promptBot(group, bot, message) {
+async function promptBot(group, bot, message, run = {}) {
   checkGroup(group)
   const botRow = checkBot(bot)
   last = { group, bot }
+  const turnId = typeof run.turnId === 'string' && run.turnId !== '' ? run.turnId : newTurnId()
 
   const { sessionId, created } = await sessionIdFor(group, bot)
   if (created) out(`[session created for ${group}/${bot}: ${sessionId}]`)
 
   // The row was read at the start of this turn, so an edit shows up at once.
-  const options = sessionOptionsFor(botRow, group)
+  const options = sessionOptionsFor(botRow, group, process.env, turnId)
   const session = getAgent(bot).session(sessionId, options)
   const model = resolvedModel(botRow)
-  data.appendMessage(group, `you:${bot}`, message)
+  data.appendMessage(group, `you:${bot}`, message, turnId)
 
   out(`\n${bot}@${group}>`)
-  const turn = session.prompt(message)
+  // The turn context goes on top of the prompt; the message itself is unchanged.
+  const turn = session.prompt(promptText(run.context ?? '', message))
   logEvent('turn_start', `session=${sessionId} messageId=${turn.messageId} bot=${bot} model=${model}`, {})
   let reply = ''
   let toolCalls = 0
+  // One line per turn for the streamed text, not one line per token.
+  const deltas = { text: { count: 0, chars: 0 }, reasoning: { count: 0, chars: 0 } }
   try {
     for await (const event of turn) {
       if (event.type === 'text_delta') {
         reply += event.delta
         stdout.write(event.delta)
-        logEvent('text_delta', `chars=${event.delta.length}`, {})
+        deltas.text.count += 1
+        deltas.text.chars += event.delta.length
       } else if (event.type === 'reasoning_delta') {
-        logEvent('reasoning_delta', `chars=${event.delta.length}`, {})
+        deltas.reasoning.count += 1
+        deltas.reasoning.chars += event.delta.length
       } else if (event.type === 'tool_start') {
         toolCalls += 1
         stdout.write(`\n[tool ${event.name} start]\n`)
@@ -172,6 +180,7 @@ async function promptBot(group, bot, message) {
   }
   const result = await turn.result
   stdout.write('\n')
+  logDeltaSummary(deltas, {})
   logEvent('turn_end', `stopReason=${result.stopReason} bot=${bot} model=${model}`, {})
   if (result.stopReason === 'error') {
     logEvent('error', `message=${result.error?.message ?? 'unknown error'}`, {})
@@ -181,7 +190,7 @@ async function promptBot(group, bot, message) {
     logNoToolCall(lastRequest() ?? { model, stream: 'unknown' }, {})
   }
 
-  if (reply.trim() !== '') data.appendMessage(group, bot, reply)
+  if (reply.trim() !== '') data.appendMessage(group, bot, reply, turnId)
 }
 
 /** A plain :post <group> <message>, following the group's reply mode. */
@@ -199,11 +208,22 @@ async function postToGroup(groupName, message) {
     pending = { kind: 'post', group: group.name, bots: targets, message }
     return
   }
-  for (const bot of targets) await promptBot(group.name, bot, message)
+  await sendTurn(group.name, targets, message)
+}
+
+/** One chain turn: the bots run in order, so each sees the bots before it. */
+async function sendTurn(group, bots, message) {
+  await runTurn({
+    data,
+    group,
+    bots,
+    message,
+    prompt: (bot, { turnId, context }) => promptBot(group, bot, message, { turnId, context }),
+  })
 }
 
 async function sendToMany({ group, bots, message }) {
-  for (const bot of bots) await promptBot(group, bot, message)
+  await sendTurn(group, bots, message)
 }
 
 function memory(botName, query) {
@@ -265,6 +285,11 @@ async function history(group, bot) {
   for (const entry of entries) {
     const who = entry.author.startsWith('you:') ? 'you' : entry.author
     out(`[${entry.created_at}] ${who}: ${entry.text}`)
+  }
+  const calls = data.toolCallsForBot(group, bot, 100)
+  for (const call of calls) {
+    const args = call.args.length > 120 ? `${call.args.slice(0, 119)}…` : call.args
+    out(`[${call.createdAt}] tool ${bot} ${call.name}(${args}) -> ${call.ok ? 'ok' : 'refused'}`)
   }
   out('')
 }
@@ -365,7 +390,7 @@ async function handle(line) {
     case ':mode': {
       const [group, mode] = rest
       if (!group || !mode) {
-        out('Usage: :mode <group> admin|all')
+        out('Usage: :mode <group> admin|all|chain')
         return
       }
       out(setMode(data, group, mode))

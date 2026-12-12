@@ -16,11 +16,13 @@ export function resolvedModel(bot, env = process.env) {
  * from the bot row, so an edit takes effect on the next turn. A model is set
  * only when the bot has its own, so a bot with none follows FX_MODEL.
  */
-export function sessionOptionsFor(bot, group, env = process.env) {
+export function sessionOptionsFor(bot, group, env = process.env, turnId = null) {
   const options = {
     instructions: bot.instructions,
     context: { group, bot: bot.name },
   }
+  // The tools read the turn id from here, so every call of a turn is filed under it.
+  if (typeof turnId === 'string' && turnId !== '') options.context.turnId = turnId
   const own = typeof bot?.model === 'string' ? bot.model.trim() : ''
   if (own !== '') options.model = own
   return options

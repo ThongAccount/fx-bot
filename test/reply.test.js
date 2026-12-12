@@ -10,16 +10,21 @@ test('admin mode calls the admin only', () => {
   )
 })
 
-test('all mode calls every member', () => {
+test('all mode runs the admin first, then the members by join order', () => {
   assert.deepEqual(
-    replyTargets({ adminBot: 'chief', replyMode: 'all', members: ['coder', 'chief'] }),
-    ['coder', 'chief'],
+    replyTargets({ adminBot: 'chief', replyMode: 'all', members: ['coder', 'chief', 'planner'] }),
+    ['chief', 'coder', 'planner'],
+  )
+  assert.deepEqual(
+    replyTargets({ adminBot: 'chief', replyMode: 'chain', members: ['coder', 'chief'] }),
+    ['chief', 'coder'],
+    'chain is another name for all',
   )
 })
 
 test('all mode asks before it sends, and only "yes" agrees', () => {
   const bots = ['chief', 'coder', 'planner']
-  assert.equal(askLine(bots), 'This calls 3 bots: chief, coder, planner. Type yes to send.')
+  assert.equal(askLine(bots), 'This calls 3 bots, one after another: chief, coder, planner. Type yes to send.')
   assert.equal(isYes('yes'), true)
   assert.equal(isYes('  YES  '), true)
   assert.equal(isYes('y'), false)
