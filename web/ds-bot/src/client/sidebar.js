@@ -1508,13 +1508,10 @@ export function TeamSidebar(props) {
   const top = wideContent
     ? h('div', { className: 'bt-side-top' },
         h('span', { className: 'bt-brand' }, h(BrandName)),
-        h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
-        h(InboxEntry, { roster, open: inboxOpen, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)))
     : h('div', { className: 'bt-rail-top' },
-        h(UpdateButton, { useUpdate: props.useUpdate, actions }),
         h('button', { type: 'button', className: 'bt-round bt-side-collapse', 'aria-label': t('Collapse sidebar'), title: t('Collapse sidebar'), onClick: onToggle }, h(SidebarIcon)),
         main ? h(BotRow, { ...rowProps, bot: main, marked: markedUnread[main.id] === true }) : roster.ready ? null : bootFailed ? h(BootFailed, { actions }) : h('div', { className: 'bt-hint' }, t('Setting up your Main Bot…')),
         h('span', { className: 'bt-rail-sep', 'aria-hidden': true }))
@@ -1523,7 +1520,6 @@ export function TeamSidebar(props) {
   const foot = wideContent
     ? h('div', { className: 'bt-leftcol-foot' }, h(AccountLauncher, { seat: false, roster, actions }), h(PluginsButton, { actions }), props.renderFooterActions?.(wideContent))
     : h('div', { className: 'bt-leftcol-foot bt-leftcol-foot-rail' },
-        h(InboxEntry, { roster, open: inboxOpen, rail: true, actions: rowActions }),
         h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
         h(AccountLauncher, { seat: false, roster, actions }),
         h(PluginsButton, { actions }),
@@ -1832,6 +1828,9 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatO
   } else if (signedOut) {
     groups.push([[t('Sign in to DeepSeek'), SignInIcon, () => actions.signIn()]])
   }
+  // fx-bot has no account, usage, schedules, connectors or settings channel, so this
+  // launcher had nothing but empty screens behind it (docs/web-ui-status.md).
+  return null
   const confirmLabel = confirm === 'cloud' ? t('Sign out') : accountT('signOut')
   const confirmText = confirm === 'cloud'
     ? t('Sign out of your DS Bot account?')
@@ -2038,7 +2037,10 @@ function useLandOnMainBot(roster, useSessions, actions) {
 // The Plugins icon beside the foot's account gear: it opens the shell's plugin
 // manager panel. Wherever that panel's navigation face is absent — such as a
 // profile the peer may not list bundles in — nothing renders.
+// fx-bot has no plugin manager, so this button is not drawn (docs/web-ui-status.md).
 export function PluginsButton({ actions }) {
+  if (actions === undefined || actions === null) return null
+  if (true) return null
   if (!actions.hasPlugins?.()) return null
   return h('button', { type: 'button', className: 'bt-account', 'aria-label': t('Plugins'), title: t('Plugins'), onClick: () => actions.openPlugins() },
     h('span', { className: 'bt-you', 'aria-hidden': true }, h(PlugIcon)))

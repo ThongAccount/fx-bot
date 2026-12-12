@@ -588,15 +588,19 @@ export function App({ initialTeam } = {}) {
   const consumeTerminalFocus = useCallback((nonce) => {
     setTerminalFocusNonce(current => (current === nonce ? 0 : current))
   }, [])
+  // fx-bot's window has no settings, usage, inbox, browser, memory, group search or
+  // Classic Agent mode behind it, so those shortcuts and menu rows are not offered
+  // (docs/web-ui-status.md). The bot detail panel stays.
   const capabilitiesOf = useCallback((rosterSnap, mode = 'bot') => {
     const classic = mode === 'agent'
     return {
-      hasSurface: typeof actions.setSurface === 'function',
-      hasBrowser: (typeof actions.toggleBrowser === 'function' || typeof actions.openBrowser === 'function') && rosterSnap?.browser !== false,
-      hasInbox: !classic && typeof actions.openInbox === 'function',
+      hasSurface: false,
+      hasBrowser: false,
+      hasInbox: false,
       hasDetails: !classic,
-      hasMemory: !classic,
-      hasGroupSearch: !classic,
+      hasMemory: false,
+      hasGroupSearch: false,
+      hasSettings: false,
     }
   }, [actions])
 
@@ -1135,13 +1139,6 @@ export function App({ initialTeam } = {}) {
           h('div', { className: 'dsb-side-list' },
             h(ClassicSidebar, { ...views, actions: classicSidebarActions, wide: true, pluginRows: renderPluginRows(true) })),
           h('div', { className: 'dsb-side-foot' },
-            h('button', {
-              type: 'button',
-              className: 'dsb-settings',
-              'aria-label': t('Settings'),
-              title: t('Settings'),
-              onClick: () => { closeDrawer(); actions.openSettings() },
-            }, h(YouAvatar)),
             h(BotReturn, { ...views, wide: true }),
             h(SidebarFooterActions, { wide: true, className: 'dsb-sidebar-footer-actions' }))))
     : h(TeamSidebar, {

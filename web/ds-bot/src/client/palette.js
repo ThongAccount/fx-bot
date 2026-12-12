@@ -139,31 +139,8 @@ export function CommandPalette({ start, token, roster, actions, useSessions }) {
     },
     { key: 'cmd:bot', icon: h(PlusIcon), title: t('Create Bot'), run: () => actions.openNewChat('create') },
     { key: 'cmd:group', icon: h(PeopleIcon), title: t('Create group chat'), run: () => actions.openNewChat('group') },
-    !inAgentMode && typeof actions.openInbox === 'function'
-      ? { key: 'cmd:inbox', icon: h(UnreadIcon), title: t('Open Inbox'), shortcut: 'inbox', run: () => actions.openInbox() }
-      : null,
-    typeof actions.setSurface === 'function'
-      ? {
-        key: 'cmd:surface',
-        icon: h(SwitchIcon),
-        title: inAgentMode ? t('Switch to Bot mode') : t('Switch to classic Agent mode'),
-        shortcut: 'switch-surface',
-        run: () => actions.setSurface(inAgentMode ? 'bot' : 'agent'),
-      }
-      : null,
-    canToggleBrowser && browserTargetId
-      ? {
-        key: 'cmd:browser',
-        icon: h(GlobeIcon),
-        title: t('Toggle Bot browser'),
-        shortcut: 'browser',
-        run: () => (typeof actions.toggleBrowser === 'function' ? actions.toggleBrowser(browserTargetId) : actions.openBrowser(browserTargetId)),
-      }
-      : null,
-    typeof actions.saveSection === 'function'
-      ? { key: 'cmd:section', icon: h(FolderIcon), title: t('New section'), run: () => Promise.resolve(actions.saveSection({})).then((sec) => { if (sec?.id) actions.beginSectionRename?.(sec.id) }) }
-      : null,
-    { key: 'cmd:settings', icon: h(GearIcon), title: t('Settings'), run: () => actions.openSettings('overview'), shortcut: 'settings' },
+    // fx-bot has no inbox, Classic Agent mode, browser or settings channel, so the
+    // palette lists none of them (docs/web-ui-status.md).
     typeof actions.openShortcuts === 'function'
       ? { key: 'cmd:shortcuts', icon: h(KeyboardIcon), title: t('Keyboard shortcuts'), shortcut: 'shortcuts', run: () => actions.openShortcuts() }
       : null,

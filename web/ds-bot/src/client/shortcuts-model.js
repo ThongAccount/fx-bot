@@ -120,7 +120,7 @@ export const SHORTCUT_DEFS = [
   { id: 'stop-turn', group: 'conversation', hosts: DESKTOP_ONLY, label: 'Stop generating', defaultBinding: b('Period', { mod: true }) },
 
   // Application
-  { id: 'settings', group: 'application', hosts: DESKTOP_ONLY, label: 'Settings', defaultBinding: b('Comma', { mod: true }), allowInModal: ['settings', 'shortcuts', 'palette'] },
+  { id: 'settings', group: 'application', hosts: DESKTOP_ONLY, label: 'Settings', defaultBinding: b('Comma', { mod: true }), requiresSettings: true, allowInModal: ['settings', 'shortcuts', 'palette'] },
   { id: 'shortcuts', group: 'application', hosts: DESKTOP_ONLY, label: 'Keyboard shortcuts', defaultBinding: b('Slash', { mod: true }), allowInModal: ['shortcuts', 'settings', 'palette'] },
 
   // Quick switch 1..9 (#1694)
@@ -372,8 +372,10 @@ export function isCommandAvailable(def, {
   hasDetails = true,
   hasMemory = true,
   hasGroupSearch = true,
+  hasSettings = true,
 } = {}) {
   if (!def) return false
+  if (def.requiresSettings && !hasSettings) return false
   if (def.requiresSurface && !hasSurface) return false
   if (def.requiresBrowser && !hasBrowser) return false
   if (def.requiresInbox && !hasInbox) return false
