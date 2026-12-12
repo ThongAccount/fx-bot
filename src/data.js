@@ -25,6 +25,7 @@ const REPLY_MODES = new Set(['admin', 'all'])
 const MAX_INSTRUCTIONS_BYTES = 60 * 1024
 const MAX_MODEL_CHARS = 200
 const MAX_MEMORY_BYTES = 4 * 1024
+const MAX_TOOL_ARGS_CHARS = 1000
 
 function stamp() {
   return new Date().toISOString()
@@ -49,9 +50,11 @@ function checkModel(value) {
   return text
 }
 
+/** `chain` is another name for `all`, and `all` is what the tables hold. */
 function checkReplyMode(value) {
-  if (!REPLY_MODES.has(value)) throw new Error('reply_mode must be "admin" or "all"')
-  return value
+  const mode = value === 'chain' ? 'all' : value
+  if (!REPLY_MODES.has(mode)) throw new Error('reply_mode must be "admin", "all" or "chain"')
+  return mode
 }
 
 function botRow(row) {
@@ -111,9 +114,21 @@ export function openData({ file }) {
       group_name TEXT NOT NULL,
       author TEXT NOT NULL,
       text TEXT NOT NULL,
+      turn_id TEXT,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS messages_by_group ON messages (group_name, id);
+    CREATE TABLE IF NOT EXISTS group_tool_calls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_name TEXT NOT NULL,
+      bot TEXT NOT NULL,
+      turn_id TEXT,
+      name TEXT NOT NULL,
+      args TEXT NOT NULL,
+      ok INTEGER NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS tool_calls_by_turn ON group_tool_calls (group_name, turn_id, id);
     CREATE TABLE IF NOT EXISTS memories (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       bot TEXT NOT NULL,
@@ -125,6 +140,13 @@ export function openData({ file }) {
     CREATE INDEX IF NOT EXISTS memories_by_bot ON memories (bot, id);
   `)
 
+  // An older database has messages without turn_id. Add it in place, and leave
+  // the rows already there with a null turn id.
+  const messageColumns = db.prepare('PRAGMA table_info(messages)').all()
+  if (!messageColumns.some((column) => column.name === 'turn_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN turn_id TEXT')
+  }
+
   const readSession = db.prepare('SELECT session_id FROM sessions WHERE group_name = ? AND bot = ?')
   const writeSession = db.prepare(`
     INSERT INTO sessions (group_name, bot, session_id, created_at) VALUES (?, ?, ?, ?)
@@ -132,8 +154,23 @@ export function openData({ file }) {
       session_id = excluded.session_id,
       created_at = excluded.created_at
   `)
-  const insertMessage = db.prepare('INSERT INTO messages (group_name, author, text, created_at) VALUES (?, ?, ?, ?)')
-  const readMessages = db.prepare('SELECT author, text, created_at FROM messages WHERE group_name = ? ORDER BY id DESC LIMIT ?')
+  const insertMessage = db.prepare('INSERT INTO messages (group_name, author, text, turn_id, created_at) VALUES (?, ?, ?, ?, ?)')
+  const readMessages = db.prepare(
+    'SELECT author, text, turn_id, created_at FROM messages WHERE group_name = ? ORDER BY id DESC LIMIT ?',
+  )
+  const readTurnMessages = db.prepare(
+    "SELECT author, text FROM messages WHERE group_name = ? AND turn_id = ? AND author NOT LIKE 'you:%' ORDER BY id",
+  )
+
+  const insertToolCall = db.prepare(
+    'INSERT INTO group_tool_calls (group_name, bot, turn_id, name, args, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+  const readToolCallsForTurn = db.prepare(
+    'SELECT bot, name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND turn_id = ? ORDER BY id',
+  )
+  const readToolCallsForBot = db.prepare(
+    'SELECT name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND bot = ? ORDER BY id DESC LIMIT ?',
+  )
 
   const readBots = db.prepare('SELECT name, instructions, model, created_at, updated_at FROM bots ORDER BY name')
   const readBot = db.prepare('SELECT name, instructions, model, created_at, updated_at FROM bots WHERE name = ?')
@@ -167,7 +204,11 @@ export function openData({ file }) {
   const countGroupMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ?')
   const countGroupMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE group_name = ?')
   const readMember = db.prepare('SELECT joined_at FROM group_members WHERE group_name = ? AND bot = ?')
-  const readMembers = db.prepare('SELECT bot, joined_at FROM group_members WHERE group_name = ? ORDER BY bot')
+  // Join order, so a chain turn runs the members in the order they joined.
+  // rowid breaks a tie between two joins in the same millisecond.
+  const readMembers = db.prepare(
+    'SELECT bot, joined_at FROM group_members WHERE group_name = ? ORDER BY joined_at, rowid',
+  )
   const readGroupsForBot = db.prepare('SELECT group_name FROM group_members WHERE bot = ? ORDER BY group_name')
 
   const insertMemory = db.prepare('INSERT INTO memories (bot, group_name, text, tags, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -198,13 +239,55 @@ export function openData({ file }) {
       return sessionId
     },
 
-    appendMessage(group, author, text) {
+    appendMessage(group, author, text, turnId = null) {
       assertName(group, 'group')
       if (typeof author !== 'string' || author === '') throw new Error('author must be a non-empty string')
       if (typeof text !== 'string' || text.trim() === '') throw new Error('text must be a non-empty string')
       const createdAt = stamp()
-      insertMessage.run(group, author, text, createdAt)
-      return { group, author, text, createdAt }
+      insertMessage.run(group, author, text, turnId ?? null, createdAt)
+      return { group, author, text, turnId: turnId ?? null, createdAt }
+    },
+
+    /** The bot replies of one turn, oldest first, without the user rows. */
+    turnReplies(group, turnId) {
+      assertName(group, 'group')
+      if (typeof turnId !== 'string' || turnId === '') return []
+      return readTurnMessages.all(group, turnId).map((row) => ({ bot: row.author, text: row.text }))
+    },
+
+    /** One row per tool call. The arguments are cut at 1000 chars; no result. */
+    addToolCall({ group, bot, turnId = null, name, args, ok }) {
+      assertName(group, 'group')
+      assertName(bot, 'bot')
+      if (typeof name !== 'string' || name === '') throw new Error('name must be a non-empty string')
+      const text = typeof args === 'string' ? args : JSON.stringify(args ?? {})
+      const cut = text.length > MAX_TOOL_ARGS_CHARS ? text.slice(0, MAX_TOOL_ARGS_CHARS) : text
+      insertToolCall.run(group, bot, turnId ?? null, name, cut, ok ? 1 : 0, stamp())
+      return { group, bot, turnId: turnId ?? null, name, args: cut, ok: ok === true }
+    },
+
+    toolCallsForTurn(group, turnId) {
+      assertName(group, 'group')
+      if (typeof turnId !== 'string' || turnId === '') return []
+      return readToolCallsForTurn.all(group, turnId).map((row) => ({
+        bot: row.bot,
+        name: row.name,
+        args: row.args,
+        ok: row.ok === 1,
+        createdAt: row.created_at,
+      }))
+    },
+
+    toolCallsForBot(group, bot, limit = 50) {
+      assertName(group, 'group')
+      assertName(bot, 'bot')
+      const n = Math.max(1, Math.trunc(limit) || 50)
+      return readToolCallsForBot.all(group, bot, n).reverse().map((row) => ({
+        name: row.name,
+        args: row.args,
+        ok: row.ok === 1,
+        createdAt: row.created_at,
+      }))
     },
 
     recentMessages(group, limit = 10) {
