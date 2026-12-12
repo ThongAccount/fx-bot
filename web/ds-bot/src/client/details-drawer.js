@@ -275,7 +275,7 @@ export function DetailsDrawer({ sessionId, startTab, hasStrip, extraMenuItems = 
       bot && activeTab === 'details' ? [
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
-          h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, modelOf(bot, roster) || t('the group default'))),
+          h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, modelOf(bot, roster)?.name || t('the group default'))),
         ),
         bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions, label: t('Instructions') }) : null,
       ] : null)]
