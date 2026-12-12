@@ -66,6 +66,17 @@ export function logEvent(type, detail = '', options = {}) {
   write(options, `event ${type}${detail ? ` ${detail}` : ''}`)
 }
 
+/**
+ * One line for the streamed text of a turn instead of one line per token.
+ * Counted in index.js, written once when the turn ends.
+ */
+export function logDeltaSummary({ text, reasoning } = {}, options = {}) {
+  if ((text?.count ?? 0) > 0) write(options, `text_delta count=${text.count} chars=${text.chars}`)
+  if ((reasoning?.count ?? 0) > 0) {
+    write(options, `reasoning_delta count=${reasoning.count} chars=${reasoning.chars}`)
+  }
+}
+
 export function logToolArguments(name, raw, options = {}) {
   let parsed = false
   try {

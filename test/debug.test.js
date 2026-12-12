@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   lastRequest,
+  logDeltaSummary,
   logEvent,
   logNoToolCall,
   logRequest,
@@ -57,4 +58,23 @@ test('the debug logger prints request, events and raw tool arguments when on', (
   assert.match(text, /tool args name=read_group_history parsed=true raw=\{"group":"side"\}/)
   assert.match(text, /tool args name=bad parsed=false raw=\{"group":/)
   assert.match(text, /no tool call in this turn model=deepseek-chat stream=true/)
+})
+
+test('streamed text gets one summary line per turn, not one per token', () => {
+  const lines = []
+  const loud = { env: { FX_DEBUG: '1' }, write: (text) => lines.push(text) }
+
+  logDeltaSummary({ text: { count: 142, chars: 5812 }, reasoning: { count: 30, chars: 900 } }, loud)
+  assert.deepEqual(lines, [
+    '[debug] text_delta count=142 chars=5812\n',
+    '[debug] reasoning_delta count=30 chars=900\n',
+  ])
+
+  lines.length = 0
+  logDeltaSummary({ text: { count: 3, chars: 40 } }, loud)
+  assert.deepEqual(lines, ['[debug] text_delta count=3 chars=40\n'], 'nothing prints for no reasoning')
+
+  lines.length = 0
+  logDeltaSummary({}, { env: {} })
+  assert.deepEqual(lines, [], 'quiet when FX_DEBUG is unset')
 })
