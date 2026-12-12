@@ -30,8 +30,11 @@ is not affiliated with either.
 `/simple` is the first small page: one `public/index.html`, one `app.css`, one
 `app.js`, no build step.
 
-Some screens in the window have nothing behind them yet. They are hidden, and
+The window shows only what fx-bot can fill: the bot list, the group list, the
+group and bot chats, the composer, `@name`, and a read-only bot panel. Every
+control with no data or backend behind it is removed, and
 [`docs/web-ui-status.md`](docs/web-ui-status.md) lists each one with the reason.
+There is no Settings, phone, IM, browser, computer, usage or account screen.
 
 ## Run
 

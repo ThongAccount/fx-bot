@@ -1,89 +1,105 @@
-# The web window, screen by screen
+# The web window, control by control
 
 fx-bot serves the DS-Bot window at `/`. The window speaks one channel,
 `POST /api/bot` plus `api/bot/feed` and `api/bot/session`, and
 `src/dscompat.js` answers it from the fx-bot SQLite store and the libfx agents.
-Most of the window's endpoints have no answer in fx-bot: there is no DS Bot
-backend, no DeepSeek Harness session and no relay.
+Every other endpoint has no answer, because there is no DS Bot backend, no
+DeepSeek Harness session, no relay, no cloud account and no usage metering.
 
-**21 screens: 5 work, 4 work in part, 12 are broken.**
+**Of 26 controls, 10 work and 16 are dead. The 16 are removed.**
 
-| Screen | State | Why |
-| --- | --- | --- |
-| Bots list | works | `state.bots` from the `bots` table |
-| Group list | works | `state.rooms` from the `groups` table |
-| Group chat | works | `room-chat` merges `messages` rows |
-| Bot chat | works | `api/bot/session` from the `dm-<bot>` rows |
-| Composer and send | works | `send` runs the libfx agents |
-| Bot detail panel | part | name, model, groups, colour work; the notes tab needs `memory-view` |
-| Tool cards | part | only DS Bot "bot tools" draw a card; file tools stay hidden |
-| Avatars | part | colour circles work; the avatar library and import need `avatar-*` |
-| Themes and language | part | the default theme and the locale packs apply; a change needs `set-prefs` |
-| Settings, and every section in it | broken | reads `engine-settings-list`, `providers`, `bot-models`, `secrets`, `privacy`, `feedback`, `about`; writes `set-prefs` |
-| Scheduled tasks | broken | `schedules`, `schedule-create`, `schedule-run` need DS Bot's scheduler |
-| Phone and relay | broken | `phone-*` needs DS Bot's relay and a paired phone |
-| IM (WeChat, Telegram, mail) | broken | `im-*`, `mail-*` need DS Bot's relay |
-| Browser | broken | `browser-*` needs DS Bot's own browser and its session |
-| Computer use | broken | `computer-*` needs the desktop app and DeepSeek Harness |
-| Connectors | broken | `connector-*` needs DS Bot's connector store |
-| Usage and quota | broken | `usage`, `run-stats`, `local-agent-quota` need per-turn token accounting fx-bot does not keep |
-| Uploads | broken | `stage-file`, `stage-image` need an attachment store |
-| Unread counts | broken | `state.bots[].unread` is always 0: fx-bot keeps no read markers |
-| Multi-part history | broken | `state.parts` is empty: fx-bot keeps one row per message, not DSH parts |
-| Stop and steer | broken | `stop-chat` answers true but the turn runs on; steer needs `bot-steer-queue` |
-| `/` slash commands | broken | `session-commands` needs the harness command table |
+## Controls in the reachable window
 
-## Broken item, one line each
+| Control | Where | State | Why |
+| --- | --- | --- | --- |
+| Bot rows | sidebar | works | `state.bots` |
+| Group rows | sidebar | works | `state.rooms` |
+| Search (`Ctrl+K`) | sidebar | works | palette over bots, groups, messages |
+| Collapse sidebar | sidebar | works | local layout only |
+| Conversation pill | header | works | opens the bot / group panel |
+| Composer text box | composer | works | `send` |
+| Send | composer | works | `send` |
+| `@name` in the composer | composer | works | mention picks the bot |
+| Details tab | bot panel | works | name, model, members, reply mode |
+| Default theme and language | window | works | applied from local defaults |
+| Add menu (files, chat reference, goal, scheduled task) | composer | dead | `stage-file`, `resume`, `goal-control`, `schedules` |
+| Dictate | composer | dead | host speech controller, no such backend |
+| Start voice chat | composer | dead | `api/bot/session` voice mode, not served |
+| Stop generating | composer | dead | fx-bot cannot cancel a turn |
+| Retry / Continue | composer | dead | `resume` |
+| Search this group | header | dead | `group-search` |
+| `New…` (wide and rail) | sidebar | dead | `create-bot`, `create-room` |
+| New chat / Create Bot / Create group chat | palette | dead | `create-bot`, `create-room` |
+| Edit Bot / Group settings | bot panel | dead | `engine-settings-*`, `update-bot` |
+| New tab (browser, terminal, files) | bot panel | dead | `browser-*`, `terminal-*`, `workspace-*` |
+| Rename | bot panel | dead | `update-bot`, `update-room` |
+| Bot label and notes | bot panel | dead | `update-bot` |
+| Model picker | bot panel | dead | `bot-models`, `models` |
+| Permission row | bot panel | dead | `computer-permission`, `session-permissions` |
+| Working folder | bot panel | dead | `folder-*`, `workspace-*` |
+| Memory row and "Memory updated" notice | bot panel, header | dead | `memory-view` |
+| Usage block | bot panel | dead | no token counts |
+| Scheduled tasks row | bot panel | dead | `schedules` |
+| Goal, todos, stop-work, task board, delegations | group panel | dead | `goal-*`, `bot-stop-task`, `task-*` |
+| Browser and Computer tabs | bot panel | dead | DS Bot's own backends |
+| Settings, every page in it | window | dead | `engine-settings-*`, `set-prefs` |
+| Account, usage, connectors, schedules, sign-in | sidebar foot | dead | DS Bot's own account and store |
+| Inbox | sidebar | dead | `chat`, `inbox` |
+| Theme and language pickers | Settings | dead | Settings is gone |
 
-- **Settings** — every page is read from `engine-settings-list` and written by
-  `engine-settings-mutate`; fx-bot stores no such settings, and appearance and
-  language would need `set-prefs`, which is not served.
-- **Scheduled tasks** — fx-bot has no timer and no scheduler table.
-- **Phone and relay** — there is no relay, no pairing and no mobile channel.
-- **IM** — the IM pages drive DS Bot's relay accounts; fx-bot has no such login.
-- **Browser** — the window draws a browser pane for DS Bot's own WebContentsView,
-  which the desktop app provides; there is none in a plain web page.
-- **Computer use** — needs the desktop app, its permissions and DeepSeek Harness.
-- **Connectors** — DS Bot's connector store and sign-in flows do not exist here.
-- **Usage** — fx-bot keeps no token counts, so there is nothing to chart.
-- **Uploads** — no attachment store; only text sends.
-- **Unread counts** — no read markers are kept, so every count is 0.
-- **Multi-part history** — one row per message; the window's part list stays empty.
-- **Stop and steer** — a libfx turn cannot be cancelled from here, so Stop is a
-  no-op, and there is no steer queue.
-- **Slash commands** — the harness owns that command table.
+What works is the plain chat: switch group, switch bot, read the group chat or
+one bot's chat, see the tool lines the window draws, type, send, mention a bot,
+and open the bot panel for what fx-bot can fill. The default theme and the
+locale packs still apply.
 
-## What was removed, and why
-
-Each of these is gone from this tree, and a user can no longer reach it.
+## What was removed, commit by commit
 
 - `src/dscompat.js`: the `session-page`, `set-prefs`, `session-model`,
   `session-permissions`, `session-controls` and `session-feedback` answers. No
-  working screen reads them, and fx-bot cannot fill them. `stop-chat` is kept
-  because the chat screen's Stop button calls it; it does nothing.
-- `web/ds-bot/src/client/sidebar.js`: the account launcher (Usage, Models and
-  API keys, Connectors, Scheduled tasks, Settings, Sign in), the plugin button,
-  the update button and the inbox rows. They only led to empty screens.
-- `web/app/ui/src/app.js`: the Settings gear in Classic Agent mode; the
-  `hasSurface`, `hasBrowser`, `hasInbox`, `hasMemory` and `hasGroupSearch`
-  shortcuts-availability flags are turned off, so those shortcuts do nothing.
-- `web/ds-bot/src/client/palette.js`: the Inbox, switch surface, browser, new
-  section and Settings rows.
+  working screen reads them and fx-bot cannot fill them. `stop-chat` stays
+  because the chat code calls it; the Stop button that called it is gone.
+- `web/ds-bot/src/client/sidebar.js`: the account launcher, plugin button,
+  update button, inbox rows and both `New…` buttons.
+- `web/app/ui/src/app.js`: the Settings gear, and the shortcut-availability
+  flags for surface, browser, inbox, memory, group search and settings.
+- `web/ds-bot/src/client/palette.js`: Inbox, switch surface, browser, new
+  section, Settings, new chat, create Bot and create group chat rows.
 - `web/ds-bot/src/client/shortcuts-model.js`: `settings` gains a
-  `requiresSettings` flag, so Cmd/Ctrl+, stops opening an empty Settings.
-- Four vendored files that nothing in this build imports: `team-actions.js`
-  (a re-export shim), `cloud-auth-issuer.js` and `remote-endpoints.js` (DS Bot
-  relay and phone), `dsh-primitives-shims.js` (a DeepSeek Harness build shim).
-  The Apache headers of the files that stay are untouched.
+  `requiresSettings` flag.
+- `web/ds-bot/src/client/header.js`: the group-search button and the memory
+  notice.
+- `web/ds-bot/src/client/composer.js`: the Add menu, the dictation button and
+  the voice button.
+- `web/app/ui/src/composer-area.js`: Stop, Retry and Continue.
+- `web/ds-bot/src/client/details-drawer.js`: Edit Bot, Group settings, New tab,
+  rename, label, model picker, permission row, working folder, notes editing,
+  memory, usage, scheduled tasks, Browser and Computer tabs, and the group
+  panel's goal, todos, stop, task board, delegations and notice.
+- `web/app/ui/src/overlays-lazy.js`, `web/ds-bot/src/client/overlays.js`: the
+  Settings dialog block.
+- Deleted: `settings.js`, `settings-shell.js`, `settings-entry.js`,
+  `settings-entry-lazy.js`, `settings-pages.js`, `settings-pages-lazy.js`,
+  `settings-overview.js`, `settings-preferences.js`, `settings-palette.js`,
+  `settings-tour.js`, `phone-page.js`, `phone-browser.js`, `im-page.js`,
+  `cloud-account.js`, plus `team-actions.js`, `cloud-auth-issuer.js`,
+  `remote-endpoints.js` and `dsh-primitives-shims.js` from the last pass.
+- `web/ds-bot/src/client/index.js` no longer installs the settings shell, and
+  `web/vite.config.mjs` no longer collects its CSS.
 
-## What was kept, and why
+Apache headers of the files that stay are untouched, and the NOTICE is intact.
 
-- `stop-chat`: the chat screen calls it, and a removed answer would show an
-  error on Stop.
-- The Settings dialog, phone, IM, browser, computer, connectors and usage code:
-  it is still in the tree, but no button, menu row or shortcut opens it. Removing
-  the vendored modules would mean editing hundreds of files with cross-imports,
-  and none of them is reachable from the screens that work. The build still
-  splits them into lazy chunks.
-- The `bot/not-found` answer for every other endpoint: a screen that finds a way
-  in gets a plain error in its own toast, not a crash.
+## Kept, and why
+
+- **`stop-chat`** in `src/dscompat.js`: the chat code posts it. It answers true
+  and the turn runs on; no button in the window calls it now.
+- **The browser pane** (`browser-pane.js` and friends): `overlays.js` imports
+  `BotPanel` from it for the shell's panel, so deleting it breaks the build. No
+  button or menu row opens it. `npm run build:web` fails with
+  `Could not resolve './browser-pane.js' in overlays.js` when it is deleted.
+- **The connector, capability, secret, plugin, usage, phone and browser
+  settings modules**: they were only reached from the Settings pages that are
+  now gone. The ones that other modules still import stay.
+- **`bot/not-found` for every other endpoint**: a screen that finds a way in gets
+  a plain error in its toast, not a crash.
+- **The notifications, telemetry notice and update check**: they render nothing
+  without DS Bot's shell data.
