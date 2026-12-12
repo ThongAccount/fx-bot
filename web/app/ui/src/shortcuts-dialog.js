@@ -33,19 +33,19 @@ function labelForDef(def, classic = false) {
 
 /**
  * Keyboard shortcuts cheatsheet modal, portaled into `document.body` and dismissed via Esc or backdrop.
- * Reads live custom bindings from `shortcutsStore` and links straight to Settings → Shortcuts.
+ * Only the shortcuts fx-bot's window can actually run are listed (docs/web-ui-status.md);
+ * there is no Customize button because fx-bot serves no settings page.
  */
 export function ShortcutsDialog({
   open,
   enterToSend = true,
   classic = false,
-  hasSurface = true,
-  hasBrowser = true,
+  hasSurface = false,
+  hasBrowser = false,
   hasInbox = false,
   hasDetails = !classic,
-  hasMemory = !classic,
-  hasGroupSearch = !classic,
-  onCustomize,
+  hasMemory = false,
+  hasGroupSearch = false,
   onClose,
   store = shortcutsStore,
 }) {
@@ -63,7 +63,7 @@ export function ShortcutsDialog({
   ])
   const sections = useMemo(() => {
     const out = []
-    const capabilities = { hasSurface, hasBrowser, hasInbox, hasDetails, hasMemory, hasGroupSearch }
+    const capabilities = { hasSurface, hasBrowser, hasInbox, hasDetails, hasMemory, hasGroupSearch, hasSettings: false }
     const desktopDefs = shortcutsForHost('desktop')
     const regularGroups = SHORTCUT_GROUPS.filter(group => group.id !== 'chats')
     for (const group of regularGroups) {
@@ -130,7 +130,6 @@ export function ShortcutsDialog({
     header: h('div', { className: 'dsb-shortcuts-head' },
       h('h2', { className: 'dsb-shortcuts-title' }, t('Keyboard shortcuts')),
       h('div', { className: 'dsb-shortcuts-head-actions' },
-        null,
         h('button', {
           ref: closeBtn,
           type: 'button',

@@ -1007,9 +1007,7 @@ export function App({ initialTeam } = {}) {
     const rawActive = rightPanel?.tab ?? null
     const resolvedActive = rawActive && workspaceTabs.some(tab => tab.id === rawActive)
       ? rawActive
-      : ((rawActive === 'preview' || rawActive?.startsWith('preview:')) && workspaceTabs.some(tab => tab.id === 'files')
-        ? 'files'
-        : (workspaceTabs[0]?.id ?? null))
+      : (workspaceTabs[0]?.id ?? null)
     return {
       tabs: workspaceTabs,
       active: resolvedActive,
@@ -1214,7 +1212,6 @@ export function App({ initialTeam } = {}) {
       enterToSend: sendsOnEnter(prefs),
       classic: inClassicMode,
       ...dialogCaps,
-      onCustomize: () => actions.openSettings('shortcuts'),
       onClose: actions.closeShortcuts,
     })) : null,
     h(ShellOverlayHost, { registry: slots, views })),
