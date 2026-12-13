@@ -10,6 +10,7 @@ import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { newTurnId } from './context.js'
+import { createApprovals } from './approvals.js'
 import { createCompat } from './dscompat.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
@@ -571,12 +572,15 @@ function ensureDist() {
 
 async function main() {
   ensureDist()
-  const [{ data, getAgent, closeAgents }, { askTurn }] = await Promise.all([
+  const [{ data, approvals, getAgent, closeAgents }, { askTurn }] = await Promise.all([
     import('./agents.js'),
     import('./engine.js'),
   ])
   const run = (turn) => askTurn({ data, getAgent, ...turn })
-  const compat = createCompat({ data, run })
+  // The window answers the ask: the turn waits on a click, and the feed pull
+  // shows the card at once. `onChanged` is set by the compat layer below.
+  approvals.setWait((approval) => approvals.waitForAnswer(approval))
+  const compat = createCompat({ data, run, approvals })
   const seen = new Map()
 
   // Start with the log already read, so unread counts mean "since this page opened".

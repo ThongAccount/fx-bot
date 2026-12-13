@@ -2,6 +2,7 @@
 import { createInterface } from 'node:readline/promises'
 import { stdin, stdout } from 'node:process'
 import { newTurnId } from './context.js'
+import { approvalText } from './approvals.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { defaultInstructions } from './data.js'
@@ -15,11 +16,15 @@ const app = await import('./agents.js').catch((error) => {
   console.error(`Fatal: ${error?.message ?? error}`)
   process.exit(1)
 })
-const { data, getAgent, closeAgents } = app
+const { data, approvals, getAgent, closeAgents } = app
 
 let last = null // { group, bot } of the last prompt
 let pending = null // a job that waits for yes: an "all" post, or a delete
 let closing = false
+// An approval the REPL must answer by typing. The prompt loop cannot read a
+// second line while a turn runs, so the ask prints once and the next typed
+// line answers it, ahead of any other input.
+let replApproval = null // { approval, resolve }
 
 function out(text) {
   stdout.write(`${text}\n`)
@@ -131,6 +136,30 @@ async function sessionIdFor(group, bot) {
   const sessionId = await getAgent(bot).newSessionId()
   data.setSessionId(group, bot, sessionId)
   return { sessionId, created: true }
+}
+
+/**
+ * Ask on the REPL line before a writer tool runs, and decide the store row
+ * so the window card for the same ask goes away. Say yes or no; anything
+ * else denies. The next typed line answers: while a turn runs, the prompt
+ * loop is inside `promptBot`, so this wait ends on the next line read.
+ */
+function askApprovalLine(approval) {
+  return new Promise((resolve) => {
+    replApproval = { approval, resolve }
+    out(`\n[approval] ${approval.bot} wants ${approval.name}: ${approvalText(approval.name, approval.args)}`)
+    out('type yes to allow once, or no to deny:')
+  })
+}
+
+/** Answer the waiting REPL ask; true when one was waiting. */
+function answerApprovalLine(allow) {
+  if (!replApproval) return false
+  const ask = replApproval
+  replApproval = null
+  data.decideApproval(ask.approval.id, allow ? 'allowed' : 'denied')
+  ask.resolve(allow)
+  return true
 }
 
 async function promptBot(group, bot, message, run = {}) {
@@ -285,6 +314,12 @@ async function history(group, bot) {
 async function handle(line) {
   const text = line.trim()
   if (text === '') return
+
+  // A tool approval outranks every other line: yes or no decides it.
+  if (replApproval && (text === 'yes' || text === 'no')) {
+    answerApprovalLine(text === 'yes')
+    return
+  }
 
   if (pending) {
     const job = pending
@@ -441,9 +476,35 @@ async function main() {
     shutdown(0)
   })
 
+  approvals.setWait((approval) => askApprovalLine(approval))
+  // A turn runs inside the line loop below, so the next typed line cannot
+  // reach `handle` while a turn waits on an approval. Read lines into a
+  // queue instead: `handle` consumes them in order, and an approval line
+  // typed during a turn is answered at once by the loop that reads it.
   const rl = createInterface({ input: stdin, output: stdout })
   try {
-    for await (const line of rl) {
+    const queue = []
+    let wake = null
+    let ended = false
+    rl.on('line', (line) => {
+      // An approval waits for yes/no while its turn is still running in
+      // `handle`, so answer it here, before queueing anything else.
+      const text = line.trim()
+      if (replApproval && (text === 'yes' || text === 'no')) {
+        answerApprovalLine(text === 'yes')
+        return
+      }
+      queue.push(line)
+      if (wake) { const w = wake; wake = null; w() }
+    })
+    rl.on('close', () => { ended = true; if (wake) { const w = wake; wake = null; w() } })
+    while (true) {
+      if (queue.length === 0) {
+        if (ended) break
+        await new Promise((resolve) => { wake = resolve })
+        continue
+      }
+      const line = queue.shift()
       try {
         if ((await handle(line)) === 'quit') break
       } catch (error) {

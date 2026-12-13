@@ -16,6 +16,11 @@ const MAX_MEMORY_BYTES = 4 * 1024
 const MAX_RECALL_BYTES = 8 * 1024
 const MAX_ENTRIES = 200
 const MAX_DEPTH = 3
+// Tools that change something wait for the user to say yes first. The REPL
+// asks on its own line; the web window shows the same ask as a card. A bot
+// never answers its own ask: only the user, in the window or the REPL.
+// `list` on manage_bot / manage_group only reads, so it skips the ask.
+export const NEEDS_APPROVAL = new Set(['write_file', 'manage_bot', 'manage_group', 'remember'])
 
 function clip(text) {
   const bytes = Buffer.byteLength(text, 'utf8')
@@ -104,7 +109,7 @@ function publicGroup(data, group) {
  * folder the file tools may touch. A fake `{ sessionId, executionId, signal,
  * context }` is enough to call `execute()` in a test.
  */
-export function makeTools({ data, workDir }) {
+export function makeTools({ data, workDir, askApproval = null, onApprovalChanged = () => {} }) {
   function workspace() {
     if (typeof workDir !== 'string' || workDir === '') {
       throw new Error('the workspace folder is not set')
@@ -303,6 +308,7 @@ export function makeTools({ data, workDir }) {
       },
       idempotent: false,
       writes: true,
+      needsApproval: true,
       execute: safe(async (input, context) => {
         const root = workspace()
         const file = resolveInside(root, input?.path)
@@ -382,6 +388,7 @@ export function makeTools({ data, workDir }) {
         additionalProperties: false,
       },
       idempotent: false,
+      needsApproval: true,
       execute: safe(async (input, context) => {
         const action = input?.action
         if (action === 'list') {
@@ -434,6 +441,7 @@ export function makeTools({ data, workDir }) {
         additionalProperties: false,
       },
       idempotent: false,
+      needsApproval: true,
       execute: safe(async (input, context) => {
         const action = input?.action
         const caller = callerName(context)
@@ -503,6 +511,7 @@ export function makeTools({ data, workDir }) {
         additionalProperties: false,
       },
       idempotent: false,
+      needsApproval: true,
       execute: safe(async (input, context) => {
         const bot = callerName(context)
         const group = input?.shared === true ? callerGroup(context) : null
@@ -593,7 +602,61 @@ export function makeTools({ data, workDir }) {
     }
   }
 
-  return tools.map(recordedTool)
+  /**
+   * Ask before a writer tool runs. The ask waits in the store, so a reload
+   * still shows it. Allow runs the tool as before; deny returns a plain
+   * refusal the model reads, and the tool never runs. With no asker (a test
+   * that gives none) the call is refused, never silently allowed.
+   */
+  function gatedTool(tool) {
+    const run = tool.execute
+    const needs = tool.needsApproval === true
+    return {
+      ...tool,
+      async execute(input, context) {
+        if (!needs || (tool.name === 'manage_bot' || tool.name === 'manage_group') && input?.action === 'list') {
+          return run(input, context)
+        }
+        const group = callerGroup(context)
+        const bot = callerName(context)
+        if (typeof askApproval !== 'function' || group === null || bot === 'unknown') {
+          record(tool.name, input, context, false)
+          return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' })
+        }
+        let approval = null
+        let allowed = false
+        try {
+          approval = data.createApproval({
+            group,
+            bot,
+            turnId: context?.context?.turnId ?? null,
+            name: tool.name,
+            args: JSON.stringify(input ?? {}),
+          })
+        } catch {
+          record(tool.name, input, context, false)
+          return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first' })
+        }
+        onApprovalChanged(approval)
+        try {
+          allowed = await askApproval(approval, context)
+        } catch {
+          allowed = false
+        }
+        onApprovalChanged(approval)
+        if (!allowed) {
+          record(tool.name, input, context, false)
+          return JSON.stringify({
+            ok: false,
+            error: `the user refused ${tool.name}, so it did not run. Tell the user it was refused.`,
+          })
+        }
+        return run(input, context)
+      },
+    }
+  }
+
+  return tools.map(recordedTool).map(gatedTool)
 }
 
 /** A `safe()` tool answers a refusal with JSON `{"ok":false,...}`. */

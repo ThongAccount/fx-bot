@@ -5,6 +5,7 @@
 // This module answers those calls from the fx-bot store and the libfx reply engine.
 // It does not use DS Bot's backend or DeepSeek Harness.
 
+import { approvalCard } from './approvals.js'
 import { newTurnId } from './context.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
@@ -58,6 +59,23 @@ function previewOf(text) {
   return flat.length > 120 ? `${flat.slice(0, 119)}…` : flat
 }
 
+
+/** A bot's notes for its details panel: its own and the ones shared with its groups. */
+function botNotes(data, bot) {
+  const seen = new Set()
+  const out = []
+  const own = data.searchMemories({ bot, group: null, limit: 20 })
+  for (const note of own) { seen.add(note.id); out.push(note) }
+  for (const group of data.groupsForBot(bot)) {
+    for (const note of data.searchMemories({ bot, group, limit: 10 })) {
+      if (note.group !== null && !seen.has(note.id)) { seen.add(note.id); out.push(note) }
+    }
+  }
+  return out.sort((a, b) => b.id - a.id).slice(0, 20).map((note) => ({
+    id: note.id, text: note.text, group: note.group, tags: note.tags, createdAt: note.createdAt,
+  }))
+}
+
 /** One bot entry in the roster, in the shape the window reads. */
 function botEntry(data, bot) {
   const group = dmGroupName(bot.name)
@@ -68,6 +86,7 @@ function botEntry(data, bot) {
     model: resolvedModel(bot),
     ownModel: bot.model ?? null,
     instructions: bot.instructions,
+    notes: botNotes(data, bot.name),
     sessionId: sessionKey('dm', bot.name),
     parts: [],
     color: colorFor(bot.name),
@@ -100,12 +119,25 @@ function roomEntry(data, group) {
   }
 }
 
-/** The whole roster, as `POST api/bot {endpoint:'state'}` returns it. */
+/**
+ * The whole roster, as `POST api/bot {endpoint:'state'}` returns it. Pending
+ * approvals ride along as `work`, the shape the window already draws cards
+ * from: group cards in the header island and member rows, own-chat cards in
+ * the transcript tail. A `dm-<bot>` group is the bot's own chat, so it
+ * carries no room id there.
+ */
 export function statePayload(data, revision = 1) {
   const bots = data.listBots().map((bot) => botEntry(data, bot))
   const rooms = data.listGroups()
     .filter((group) => !group.name.startsWith('dm-'))
     .map((group) => roomEntry(data, group))
+  const approvals = data.pendingApprovals().map(approvalCard)
+  const roomWork = {}
+  for (const row of approvals) {
+    if (!row.roomId) continue
+    roomWork[row.roomId] ??= []
+    roomWork[row.roomId].push({ botId: row.botId })
+  }
   return {
     revision,
     liveKey: `fx-${revision}`,
@@ -114,6 +146,7 @@ export function statePayload(data, revision = 1) {
     mainBotIds: [],
     bots,
     rooms,
+    work: { bots: {}, rooms: roomWork, approvals },
     agents: [],
     sections: [],
     privateArchives: [],
@@ -313,7 +346,7 @@ function mentionTargets(members, text) {
  * The window-facing service. `run` is the same async reply generator the plain
  * page uses; `change` wakes anything that reads the roster revision.
  */
-export function createCompat({ data, run, onRevision = () => {} }) {
+export function createCompat({ data, run, onRevision = () => {}, approvals = null }) {
   let revision = 1
   let idle = Promise.resolve()
   const listeners = new Set()
@@ -329,6 +362,15 @@ export function createCompat({ data, run, onRevision = () => {} }) {
       try { send(event, payload) } catch { /* a closed stream */ }
     }
   }
+
+  // Wake the window when an ask appears or is answered, so the card shows
+  // (or goes) at once. The feed also carries 'live', which the window reads
+  // as "pull state again"; a revision bump makes that pull take the new work.
+  const noteApproval = () => {
+    bump()
+    emitFeed('live', {})
+  }
+  if (approvals) approvals.onChanged = noteApproval
 
   const emitSession = (sessionId, event) => {
     for (const send of listeners) {
@@ -524,6 +566,17 @@ export function createCompat({ data, run, onRevision = () => {} }) {
         startTurn({ group: ensureDmGroup(bot.name), bots: [bot.name], text })
         return true
       }
+      case 'approval-answer': {
+        const id = Number(body.id)
+        const choice = botNameOf(body.choice)
+        if (!Number.isInteger(id) || (choice !== 'allow' && choice !== 'reject')) {
+          throw fail('bot/invalid', 'approval and choice must be given')
+        }
+        if (!approvals) throw fail('bot/not-found', 'no approval is waiting')
+        const done = approvals.answer(id, choice === 'allow')
+        if (!done) throw fail('bot/not-found', `no pending approval ${id}`)
+        return true
+      }
       // The window's Stop button. fx-bot has no way to cancel a running turn, so this
       // answers true and the turn runs to its end (docs/web-ui-status.md).
       case 'stop-chat':
@@ -601,6 +654,10 @@ export function createCompat({ data, run, onRevision = () => {} }) {
       for (const send of feedListeners) send('error', { code: 'bot/stale', message: 'server closing' })
       feedListeners.clear()
       listeners.clear()
+      // Closing the window process denies every waiter, so no turn hangs
+      // forever on a dead process. The pending rows stay in the store, so
+      // the next start shows them again; a turn in this process ends.
+      if (approvals) approvals.close()
     },
   }
 }

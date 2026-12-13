@@ -155,6 +155,18 @@ export function openData({ file }) {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS memories_by_bot ON memories (bot, id);
+    CREATE TABLE IF NOT EXISTS approvals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_name TEXT NOT NULL,
+      bot TEXT NOT NULL,
+      turn_id TEXT,
+      name TEXT NOT NULL,
+      args TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, id);
   `)
 
   // An older database has messages without turn_id. Add it in place, and leave
@@ -206,6 +218,7 @@ export function openData({ file }) {
   const renameBotSessions = db.prepare('UPDATE sessions SET bot = ? WHERE bot = ?')
   const renameBotMemories = db.prepare('UPDATE memories SET bot = ? WHERE bot = ?')
   const renameBotToolCalls = db.prepare('UPDATE group_tool_calls SET bot = ? WHERE bot = ?')
+  const renameBotApprovals = db.prepare('UPDATE approvals SET bot = ? WHERE bot = ?')
   const renameBotMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
   const renameBotUserMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
 
@@ -219,12 +232,14 @@ export function openData({ file }) {
   const renameGroupSessions = db.prepare('UPDATE sessions SET group_name = ? WHERE group_name = ?')
   const renameGroupMessages = db.prepare('UPDATE messages SET group_name = ? WHERE group_name = ?')
   const renameGroupToolCalls = db.prepare('UPDATE group_tool_calls SET group_name = ? WHERE group_name = ?')
+  const renameGroupApprovals = db.prepare('UPDATE approvals SET group_name = ? WHERE group_name = ?')
   const renameGroupMemories = db.prepare('UPDATE memories SET group_name = ? WHERE group_name = ?')
 
   const insertMember = db.prepare('INSERT OR IGNORE INTO group_members (group_name, bot, joined_at) VALUES (?, ?, ?)')
   const deleteMember = db.prepare('DELETE FROM group_members WHERE group_name = ? AND bot = ?')
 
   const dropBot = db.prepare('DELETE FROM bots WHERE name = ?')
+  const dropBotApprovals = db.prepare('DELETE FROM approvals WHERE bot = ?')
   const dropBotMembers = db.prepare('DELETE FROM group_members WHERE bot = ?')
   const dropBotSessions = db.prepare('DELETE FROM sessions WHERE bot = ?')
   const dropBotMemories = db.prepare('DELETE FROM memories WHERE bot = ?')
@@ -233,6 +248,7 @@ export function openData({ file }) {
   const countBotMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE bot = ?')
 
   const dropGroup = db.prepare('DELETE FROM groups WHERE name = ?')
+  const dropGroupApprovals = db.prepare('DELETE FROM approvals WHERE group_name = ?')
   const dropGroupMembers = db.prepare('DELETE FROM group_members WHERE group_name = ?')
   const dropGroupSessions = db.prepare('DELETE FROM sessions WHERE group_name = ?')
   const dropGroupMessages = db.prepare('DELETE FROM messages WHERE group_name = ?')
@@ -256,6 +272,14 @@ export function openData({ file }) {
       AND (text LIKE ? OR IFNULL(tags, '') LIKE ?)
     ORDER BY id DESC LIMIT ?
   `)
+  const insertApproval = db.prepare(
+    'INSERT INTO approvals (group_name, bot, turn_id, name, args, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+  const readPendingApprovals = db.prepare(
+    "SELECT id, group_name, bot, turn_id, name, args, status, created_at FROM approvals WHERE status = 'pending' ORDER BY id",
+  )
+  const readApprovalById = db.prepare('SELECT id, group_name, bot, turn_id, name, args, status, created_at FROM approvals WHERE id = ?')
+  const decideApprovalRow = db.prepare("UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
 
   const data = {
     file,
@@ -415,6 +439,7 @@ export function openData({ file }) {
         renameBotSessions.run(changes.name, name)
         renameBotMemories.run(changes.name, name)
         renameBotToolCalls.run(changes.name, name)
+        renameBotApprovals.run(changes.name, name)
         renameBotMessages.run(changes.name, name)
         renameBotUserMessages.run(`you:${changes.name}`, `you:${name}`)
         const dmOld = `dm-${name}`
@@ -425,6 +450,7 @@ export function openData({ file }) {
           renameGroupSessions.run(dmNew, dmOld)
           renameGroupMessages.run(dmNew, dmOld)
           renameGroupToolCalls.run(dmNew, dmOld)
+          renameGroupApprovals.run(dmNew, dmOld)
           renameGroupMemories.run(dmNew, dmOld)
         }
         return data.getBot(changes.name)
@@ -482,6 +508,7 @@ export function openData({ file }) {
       renameGroupSessions.run(nextName, name)
       renameGroupMessages.run(nextName, name)
       renameGroupToolCalls.run(nextName, name)
+      renameGroupApprovals.run(nextName, name)
       renameGroupMemories.run(nextName, name)
       return data.getGroup(nextName)
     },
@@ -548,6 +575,7 @@ export function openData({ file }) {
       dropBotMembers.run(name)
       dropBotSessions.run(name)
       dropBotMemories.run(name)
+      dropBotApprovals.run(name)
       dropBot.run(name)
       return footprint
     },
@@ -571,6 +599,7 @@ export function openData({ file }) {
       dropGroupSessions.run(name)
       dropGroupMessages.run(name)
       dropGroupMemories.run(name)
+      dropGroupApprovals.run(name)
       dropGroup.run(name)
       return footprint
     },
@@ -583,6 +612,56 @@ export function openData({ file }) {
     groupsForBot(bot) {
       assertName(bot, 'bot')
       return readGroupsForBot.all(bot).map((row) => row.group_name)
+    },
+
+    /**
+     * Pending approvals wait in the store, so a reload still shows them. Only
+     * `pending` rows are listed; a decided row is gone from the list at once.
+     */
+    createApproval({ group, bot, turnId = null, name, args }) {
+      assertName(group, 'group')
+      assertName(bot, 'bot')
+      if (typeof name !== 'string' || name === '') throw new Error('name must be a non-empty string')
+      const text = typeof args === 'string' ? args : JSON.stringify(args ?? {})
+      const at = stamp()
+      const result = insertApproval.run(group, bot, turnId ?? null, name, text, 'pending', at)
+      return { id: Number(result.lastInsertRowid), group, bot, turnId: turnId ?? null, name, args: text, status: 'pending', createdAt: at }
+    },
+
+    pendingApprovals() {
+      return readPendingApprovals.all().map((row) => ({
+        id: row.id,
+        group: row.group_name,
+        bot: row.bot,
+        turnId: row.turn_id,
+        name: row.name,
+        args: row.args,
+        status: row.status,
+        createdAt: row.created_at,
+      }))
+    },
+
+    getApproval(id) {
+      const row = readApprovalById.get(id)
+      if (!row) return null
+      return {
+        id: row.id,
+        group: row.group_name,
+        bot: row.bot,
+        turnId: row.turn_id,
+        name: row.name,
+        args: row.args,
+        status: row.status,
+        createdAt: row.created_at,
+      }
+    },
+
+    /** Returns the approval only when it was still pending, else null. */
+    decideApproval(id, status) {
+      if (status !== 'allowed' && status !== 'denied') throw new Error('status must be "allowed" or "denied"')
+      const result = decideApprovalRow.run(status, stamp(), id)
+      if (result.changes === 0) return null
+      return data.getApproval(id)
     },
 
     /** group null means the note is private to that bot. */

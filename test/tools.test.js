@@ -47,7 +47,7 @@ async function setup(t) {
 
   const workDir = join(dir, 'workspace')
   await mkdir(workDir, { recursive: true })
-  const tools = makeTools({ data, workDir })
+  const tools = makeTools({ data, workDir, askApproval: async () => true })
   const byName = (name) => tools.find((tool) => tool.name === name)
   return { dir, data, workDir, tools, byName }
 }

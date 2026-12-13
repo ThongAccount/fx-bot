@@ -59,7 +59,7 @@ test('all mode runs the admin first, then the members by join order', async (t) 
 
 test('a chain turn gives every bot one turn id, and bot 2 reads bot 1 reply and calls', async (t) => {
   const { data, workDir } = await setup(t)
-  const tools = makeTools({ data, workDir })
+  const tools = makeTools({ data, workDir, askApproval: async () => true })
   const readFile = tools.find((tool) => tool.name === 'read_file')
   await writeDisk(join(workDir, 'notes.md'), 'RESULT ONLY TEXT', 'utf8')
 
@@ -119,7 +119,7 @@ test('a chain turn gives every bot one turn id, and bot 2 reads bot 1 reply and 
 test('in admin mode, a second post to another bot in the same turn reads the first reply', async (t) => {
   const { data, workDir } = await setup(t)
   data.setGroupReplyMode('lab', 'admin')
-  const tools = makeTools({ data, workDir })
+  const tools = makeTools({ data, workDir, askApproval: async () => true })
   const writeFile = tools.find((tool) => tool.name === 'write_file')
 
   const turnId = 't-admin-1'

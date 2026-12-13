@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { createFxAgent } from 'libfx'
+import { createApprovals } from './approvals.js'
 import { createDebugFetch, isDebug } from './debug.js'
 import { openData } from './data.js'
 import { openDurability } from './durability.js'
@@ -39,7 +40,17 @@ const credentials = async () => ({ apiKey: process.env.OPENAI_API_KEY?.trim() ??
 // One store for both agents, so they share the same session folder.
 const durability = openDurability()
 
-const tools = makeTools({ data, workDir })
+// Writer tools ask first. The web process replaces the waiter with one that
+// also wakes the window; the REPL answers on its own line. `askApproval` is
+// set in place, so the tools below always ask through this one object.
+export const approvals = createApprovals({ data })
+
+const tools = makeTools({
+  data,
+  workDir,
+  askApproval: (approval) => approvals.ask(approval),
+  onApprovalChanged: (approval) => approvals.onChanged(approval),
+})
 
 function createBotAgent(bot) {
   const options = {
@@ -76,5 +87,6 @@ export function botNames() {
 }
 
 export async function closeAgents() {
+  approvals.close()
   await Promise.all(Object.values(agents).map((agent) => agent.close()))
 }
