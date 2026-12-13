@@ -271,7 +271,8 @@ function uniqueUserRows(rows) {
 export function roomChatPage(data, groupName, { limit = ITEM_LIMIT } = {}) {
   const group = data.getGroup(groupName)
   if (!group) throw fail('bot/not-found', `no such group "${groupName}"`)
-  const rows = uniqueUserRows(data.messageRows(groupName, { limit }))
+  const part = data.currentPart(groupName)
+  const rows = uniqueUserRows(data.messageRows(groupName, { limit, part }))
   const items = []
   for (const row of rows) {
     const time = ms(row.createdAt)
@@ -304,6 +305,7 @@ export function roomChatPage(data, groupName, { limit = ITEM_LIMIT } = {}) {
     cursor: null,
     tip: { sessionId: sessionKey('room', groupName) },
     incremental: false,
+    partIndex: part,
   }
 }
 
@@ -323,13 +325,20 @@ export function earlierPage(data, sessionKeyValue, cursorIn) {
     if (typeof cursorIn.beforeSeq === 'number' && Number.isFinite(cursorIn.beforeSeq)) before = Math.trunc(cursorIn.beforeSeq)
     else if (typeof cursorIn.first === 'number' && Number.isFinite(cursorIn.first)) before = Math.trunc(cursorIn.first)
   }
-  const rows = uniqueUserRows(data.messageRows(group, { before, limit: EARLIER_PAGE }))
+  let wantPart = null
+  if (cursorIn && typeof cursorIn === 'object' && cursorIn.part !== undefined && cursorIn.part !== null) {
+    const p = Math.trunc(Number(cursorIn.part))
+    if (Number.isFinite(p) && p >= 0) wantPart = p
+  }
+  const current = data.currentPart(group)
+  if (wantPart === null) wantPart = current
+  const rows = uniqueUserRows(data.messageRows(group, { before, limit: EARLIER_PAGE, part: wantPart }))
   // A page that ends exactly at the oldest row has no next cursor.
   let next = null
   if (rows.length > 0) {
     const oldest = rows[0].id
-    const probe = data.messageRows(group, { before: oldest, limit: 1 })
-    if (probe.length > 0) next = { part: 0, beforeSeq: oldest, first: oldest }
+    const probe = data.messageRows(group, { before: oldest, limit: 1, part: wantPart })
+    if (probe.length > 0) next = { part: wantPart, beforeSeq: oldest, first: oldest }
   }
   const items = rows.map((row) => {
     const time = ms(row.createdAt)
@@ -360,7 +369,8 @@ export function earlierPage(data, sessionKeyValue, cursorIn) {
   return {
     items,
     cursor: next,
-    partIndex: 0,
+    partIndex: wantPart,
+    part: wantPart,
     btw: [],
     startedAt: rows.length > 0 ? ms(rows[0].createdAt) : null,
   }
@@ -1414,6 +1424,81 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     }
   }
 
+  // Store raw bytes through the same uploads path as stage-file/stage-image.
+  // Used by POST /api/bot/upload. Returns the same value shape.
+  function stageBytes({ bytes, name, mediaType, isImage }) {
+    if (isImage && !IMAGE_TYPES.has(mediaType)) {
+      throw fail('bot/refused', `image type "${mediaType || 'unknown'}" is not supported`)
+    }
+    if (!bytes || bytes.length === 0) throw fail('bot/invalid', 'file data is empty')
+    if (bytes.length > MAX_STAGE_BYTES) {
+      throw fail('bot/refused', `file is too large (max ${MAX_STAGE_BYTES} bytes)`)
+    }
+    if (typeof workspaceDir !== 'string' || workspaceDir === '') {
+      throw fail('bot/refused', 'no workspace is set')
+    }
+    const safe = safeUploadName(name, isImage ? 'image' : 'file')
+    const uploads = join(workspaceDir, 'uploads')
+    mkdirSync(uploads, { recursive: true })
+    const stem = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const dot = safe.lastIndexOf('.')
+    const stored = dot > 0 ? `${stem}${safe.slice(dot)}` : stem
+    writeFileSync(join(uploads, stored), bytes)
+    return {
+      id: `uploads/${stored}`,
+      name: safe,
+      size: bytes.length,
+      mediaType: mediaType || 'application/octet-stream',
+      path: `uploads/${stored}`,
+    }
+  }
+
+  function resumeTurn(body) {
+    const botId = botNameOf(body.botId)
+    if (botId === '') throw fail('bot/invalid', 'bot id must be given')
+    if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+    let group = null
+    let key = null
+    const roomId = botNameOf(body.roomId)
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (sessionId !== '') {
+      key = parseSessionKey(sessionId)
+      if (key !== null) group = key.kind === 'dm' ? ensureDmGroup(key.name) : key.name
+    }
+    if (group === null && roomId !== '') {
+      const roomKey = parseSessionKey(roomId)
+      group = roomKey !== null ? (roomKey.kind === 'dm' ? dmGroupName(roomKey.name) : roomKey.name) : roomId
+    }
+    if (group === null) group = ensureDmGroup(botId)
+    const groupRow = data.getGroup(group)
+    if (!groupRow) throw fail('bot/not-found', `no such group "${group}"`)
+    if (hasRunningTurn(group)) {
+      throw fail('bot/refused', 'this turn is still running; wait for it to finish or stop it first')
+    }
+    const current = turns.get(group)
+    // The user's last message to this bot in this chat (you:<bot> or you).
+    const rows = data.messageRows(group, { limit: 200, part: 'all' })
+    let userRow = null
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const row = rows[i]
+      if (row.author === `you:${botId}` || row.author === 'you') { userRow = row; break }
+    }
+    if (!userRow) return { resumed: false, reason: 'no unanswered message' }
+    const turnId = userRow.turnId
+    const replies = turnId ? data.turnReplies(group, turnId) : []
+    const replied = turnId !== null && turnId !== undefined && replies.some((r) => r.bot === botId || r.author === botId)
+    // turnReplies returns {bot,text}; check both shapes defensively.
+    const botReplied = replies.some((r) => (r.bot ?? r.author) === botId)
+    if (botReplied) return { resumed: false, reason: 'already answered' }
+    if (current && current.turnId === turnId && current.phase === 'done') {
+      return { resumed: false, reason: 'already finished' }
+    }
+    // Re-run without appending a duplicate user row; same turn id keeps
+    // the retry attached to the same user message.
+    startTurn({ group, bots: [botId], text: userRow.text, turnId, appendUser: false })
+    return { resumed: true, turnId }
+  }
+
   function exchangeList(body) {
     const a = botNameOf(body.a)
     const b = botNameOf(body.b)
@@ -1501,12 +1586,93 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       text: row.text,
       by: row.by,
       time: ms(row.createdAt),
-      restored: false,
+      restored: row.undone === true,
       noteId: row.noteId,
       bot: row.bot,
       group: row.group,
     }))
     return { rows: page, more }
+  }
+
+  function memoryRestore(body) {
+    const subject = memorySubject(body)
+    const result = subject.group
+      ? data.undoMemoryChange({ bot: null, group: subject.group })
+      : data.undoMemoryChange({ bot: subject.bot })
+    if (!result) throw fail('bot/not-found', 'no memory change to undo')
+    bumpRoster()
+    return memoryView(body)
+  }
+
+  function newPartRpc(body) {
+    const botId = botNameOf(body.botId)
+    if (botId === '') throw fail('bot/invalid', 'bot id must be given')
+    if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+    const group = ensureDmGroup(botId)
+    if (hasRunningTurn(group)) {
+      throw fail('bot/refused', 'wait for the current turn to finish before starting a new part')
+    }
+    const part = data.startNewPart(group)
+    bumpRoster()
+    return { botId, part, partIndex: part, sessionId: sessionKey('dm', botId) }
+  }
+
+  function groupNewPartRpc(body) {
+    const roomId = botNameOf(body.roomId)
+    if (roomId === '') throw fail('bot/invalid', 'room id must be given')
+    const key = parseSessionKey(roomId)
+    const groupName = key !== null ? (key.kind === 'dm' ? dmGroupName(key.name) : key.name) : roomId
+    const groupRow = data.getGroup(groupName)
+    if (!groupRow) throw fail('bot/not-found', `no such group "${groupName}"`)
+    let targets
+    if (Array.isArray(body.botIds) && body.botIds.length > 0) {
+      targets = body.botIds.map((v) => botNameOf(v)).filter((v) => v !== '')
+    } else {
+      targets = data.listMembers(groupName).map((row) => row.bot)
+    }
+    const switched = []
+    const alreadyClean = []
+    const skipped = []
+    for (const botId of targets) {
+      const dm = dmGroupName(botId)
+      if (hasRunningTurn(groupName) || hasRunningTurn(dm)) {
+        skipped.push({ botId, reason: 'busy' })
+        continue
+      }
+      const before = data.currentPart(dm)
+      const hasRows = data.messageRows(dm, { limit: 1, part: 'all' }).length > 0
+      if (before > 0 || !hasRows) {
+        // Already in a fresh part with nothing in it, or no chat yet.
+        if (before > 0 && !hasRows) alreadyClean.push(botId)
+        else if (hasRows) { data.startNewPart(dm); switched.push(botId) }
+        else alreadyClean.push(botId)
+        continue
+      }
+      data.startNewPart(dm)
+      switched.push(botId)
+    }
+    bumpRoster()
+    return { switched, alreadyClean, skipped, roomId: groupName }
+  }
+
+  function btwDelete(body) {
+    const cardId = Number(body.cardId)
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    let deleted = false
+    if (Number.isInteger(cardId) && cardId > 0) {
+      const row = data.messageById(cardId)
+      if (row) {
+        let ok = true
+        if (sessionId !== '') {
+          const key = parseSessionKey(sessionId)
+          const group = key !== null ? (key.kind === 'dm' ? dmGroupName(key.name) : key.name) : sessionId
+          ok = row.group === group
+        }
+        if (ok) deleted = data.deleteMessage(cardId) !== null
+      }
+    }
+    if (deleted) { bumpRoster(); emitFeed('room', {}) }
+    return { deleted, id: Number.isInteger(cardId) ? cardId : null }
   }
 
   function workspaceChanges(body) {
@@ -1618,9 +1784,9 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     }
   }
 
-  function startTurn({ group, bots, text, onReply = null, onComplete = null }) {
-    const turnId = newTurnId()
-    for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
+  function startTurn({ group, bots, text, onReply = null, onComplete = null, turnId: givenTurnId = null, appendUser = true }) {
+    const turnId = givenTurnId ?? newTurnId()
+    if (appendUser) for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
     const groupRow = data.getGroup(group)
     const mode = groupRow?.replyMode ?? 'admin'
     for (const bot of bots) {
@@ -1870,6 +2036,30 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return memoryPin(body)
       case 'memory-history':
         return memoryHistory(body)
+      case 'memory-restore':
+        return memoryRestore(body)
+      case 'new-part':
+        return newPartRpc(body)
+      case 'group-new-part':
+        return groupNewPartRpc(body)
+      case 'resume':
+        return resumeTurn(body)
+      case 'btw-delete':
+        return btwDelete(body)
+      case 'answer-question': {
+        // fx-bot has no question type and never creates one; state has
+        // questions:{} and nothing writes a question. Answer truthfully:
+        // there is no waiting question. The caller treats a throw as a
+        // failed card answer and shows the error; a silent ok would lie.
+        throw fail('bot/not-found', 'no waiting question in this chat')
+      }
+      case 'dismiss-question':
+      case 'dismiss-view':
+        return { dismissed: true }
+      case 'view-reply':
+        // fx-bot keeps no view state (views:{}, resolvedViews:{}); nothing
+        // waits for a view answer. Say so plainly instead of faking it.
+        return { applied: false, reason: 'no view is waiting' }
       case 'session-page':
         return sessionPage(body)
       case 'stage-image':
@@ -2033,6 +2223,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
     return {
+    stageBytes,
     rpc,
     openFeed,
     openSession,

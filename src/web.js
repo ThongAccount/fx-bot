@@ -20,6 +20,7 @@ const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url))
 const DIST_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url))
 const MAX_TEXT_BYTES = 8 * 1024
 const MAX_BODY_BYTES = 16 * 1024
+const MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 const DEFAULT_LIMIT = 60
 const MAX_LIMIT = 200
 
@@ -421,6 +422,42 @@ async function route(app, req, res) {
   const parts = url.pathname.split('/').filter(Boolean)
 
   // The vendored window's channel.
+  // POST /api/bot/upload: one raw binary attachment. The composer sends the
+  // bytes as the whole body with X-Upload-Kind / X-File-Name / X-Media-Type
+  // headers, and reads { ok:true, value:{ id, ... } }. Bytes go through the
+  // same uploads path and limits as stage-file/stage-image.
+  if (url.pathname === '/api/bot/upload' && req.method === 'POST') {
+    if (!app.compat || typeof app.compat.stageBytes !== 'function') {
+      return sendJson(res, 404, { ok: false, error: { code: 'bot/upload-unavailable', message: 'uploads are not on' } })
+    }
+    const chunks = []
+    let size = 0
+    let tooBig = false
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size > MAX_UPLOAD_BYTES) { tooBig = true; }
+      else chunks.push(chunk)
+    }
+    if (tooBig) {
+      return sendJson(res, 200, { ok: false, error: { code: 'bot/refused', message: `file is too large (max ${MAX_UPLOAD_BYTES} bytes)` } })
+    }
+    const bytes = Buffer.concat(chunks)
+    const kind = (req.headers['x-upload-kind'] ?? '').toString()
+    const isImage = kind === 'image'
+    let name = ''
+    const rawName = req.headers['x-file-name']
+    if (typeof rawName === 'string' && rawName !== '') {
+      try { name = decodeURIComponent(rawName) } catch { name = rawName }
+    }
+    const mediaType = (req.headers['x-media-type'] ?? '').toString().split(';')[0].trim()
+    try {
+      const value = app.compat.stageBytes({ bytes, name, mediaType, isImage })
+      return sendJson(res, 200, { ok: true, value })
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : 'bot/error'
+      return sendJson(res, 200, { ok: false, error: { code, message: error?.message ?? 'the upload failed' } })
+    }
+  }
   if (url.pathname === '/api/bot' && req.method === 'POST') {
     if (!app.compat) return fail(res, 404, 'the bot channel is not on')
     const body = await readJson(req)
