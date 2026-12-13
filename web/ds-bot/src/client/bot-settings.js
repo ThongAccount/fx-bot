@@ -226,6 +226,12 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'chief', required: true, maxLength: 32, disabled: readOnly, onSave: name => save({ name }) })),
       h(Row, { label: t('Model'), hint: t('Leave it empty to follow the default model.') },
         h(InlineText, { label: t('Model'), value: bot.ownModel ?? '', placeholder: t('the group default'), maxLength: 120, disabled: readOnly, onSave: model => save({ model: model === '' ? null : model }) }))),
+    h(Card, { title: t('Notes') },
+      (bot.notes ?? []).length === 0
+        ? h(Row, { label: t('Nothing saved yet') }, h('span', { className: 'bt-set-hint' }, t('Notes a Bot saves with remember show here.')))
+        : h(Fragment, null, (bot.notes ?? []).map(note =>
+            h(Row, { key: note.id, label: note.group ? `${note.group}` : t('Private'), stack: true },
+              h('span', { className: 'bt-set-hint', style: { whiteSpace: 'pre-wrap' } }, note.text))))),
     h(Card, { title: t('Instructions') },
       h(Row, { label: t('What this Bot does'), stack: true },
         h(InlineText, { label: t('Instructions'), value: bot.instructions, multiline: true, disabled: readOnly, placeholder: t('What this Bot is responsible for\u2026'), onSave: instructions => save({ instructions }) }))))
