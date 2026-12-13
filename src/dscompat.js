@@ -10,12 +10,15 @@ import { newTurnId } from './context.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
-import { statSync } from 'node:fs'
+import { statSync, readFileSync, existsSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { resolveInside } from './workdir.js'
 
 const COLOR_COUNT = 8
 const COLORS = ['#7c5cff', '#0f9d8a', '#d4772b', '#2f6fdb', '#c2456b', '#6b8e23', '#8e44ad', '#0e8a9e']
 const ITEM_LIMIT = 200
+const MAX_FILE_BYTES = 256 * 1024
+const EARLIER_PAGE = 50
 
 function fail(code, message) {
   const error = new Error(message ?? code)
@@ -280,6 +283,94 @@ export function roomChatPage(data, groupName, { limit = ITEM_LIMIT } = {}) {
     tip: { sessionId: sessionKey('room', groupName) },
     incremental: false,
   }
+}
+
+/**
+ * `earlier` for a bot's own chat: message rows as `bot` and `user` items,
+ * one page older than the cursor. The cursor is {part:0, beforeSeq} plus a
+ * `first` id, which is how the window reads a part's start. fx-bot has one
+ * part per chat, so part is always 0. `startedAt` is the first row's time.
+ */
+export function earlierPage(data, sessionKeyValue, cursorIn) {
+  const key = parseSessionKey(sessionKeyValue)
+  if (key === null) throw fail('bot/invalid', 'unknown session')
+  const group = key.kind === 'dm' ? dmGroupName(key.name) : key.name
+  if (!data.getGroup(group)) throw fail('bot/not-found', `no such group "${group}"`)
+  let before = null
+  if (cursorIn && typeof cursorIn === 'object') {
+    if (typeof cursorIn.beforeSeq === 'number' && Number.isFinite(cursorIn.beforeSeq)) before = Math.trunc(cursorIn.beforeSeq)
+    else if (typeof cursorIn.first === 'number' && Number.isFinite(cursorIn.first)) before = Math.trunc(cursorIn.first)
+  }
+  const rows = uniqueUserRows(data.messageRows(group, { before, limit: EARLIER_PAGE }))
+  // A page that ends exactly at the oldest row has no next cursor.
+  let next = null
+  if (rows.length > 0) {
+    const oldest = rows[0].id
+    const probe = data.messageRows(group, { before: oldest, limit: 1 })
+    if (probe.length > 0) next = { part: 0, beforeSeq: oldest, first: oldest }
+  }
+  const items = rows.map((row) => {
+    const time = ms(row.createdAt)
+    if (row.author.startsWith('you:')) {
+      return { id: `u${row.id}`, kind: 'user', text: row.text, time, seq: row.id, sessionId: sessionKeyValue }
+    }
+    const item = {
+      id: `b${row.id}`,
+      kind: key.kind === 'dm' ? 'bot' : 'post',
+      botId: row.author,
+      name: row.author,
+      color: colorFor(row.author),
+      text: row.text,
+      time,
+      seq: row.id,
+      sessionId: sessionKeyValue,
+    }
+    if (key.kind === 'dm') {
+      item.texts = [row.text]
+      item.turn = row.turnId ? 1 : row.id
+      item.step = 0
+    } else {
+      item.messageId = `line:${row.id}`
+      item.roomSeq = row.id
+    }
+    return item
+  })
+  return {
+    items,
+    cursor: next,
+    partIndex: 0,
+    btw: [],
+    startedAt: rows.length > 0 ? ms(rows[0].createdAt) : null,
+  }
+}
+
+/**
+ * `group-rows`: the same rows as the relay replies the window draws for a
+ * closed round. `from`/`to` are message ids here, and `anchor` is ignored:
+ * fx-bot keeps no ledger anchor. Rows in the range with no text yet (a lone
+ * user row) draw nothing, so they are left out.
+ */
+export function groupRowsPage(data, groupName, { from, to } = {}) {
+  const group = data.getGroup(groupName)
+  if (!group) throw fail('bot/not-found', `no such group "${groupName}"`)
+  const rows = data.messageRange(groupName, { from, to: to ?? null })
+  const replyOf = (row) => {
+    const reply = {
+      botId: row.author,
+      name: row.author,
+      color: colorFor(row.author),
+      text: row.text,
+      roomSeq: row.id,
+      time: ms(row.createdAt),
+    }
+    return reply
+  }
+  const out = []
+  for (const row of rows) {
+    if (row.author.startsWith('you:')) continue
+    out.push(replyOf(row))
+  }
+  return { rows: out, open: false, speaking: [] }
 }
 
 /**
@@ -792,6 +883,346 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     return false
   }
 
+  function fileText(body) {
+    const file = typeof body.file === 'string' ? body.file : ''
+    if (file.trim() === '') throw fail('bot/invalid', 'file path must not be empty')
+    if (typeof workspaceDir !== 'string' || workspaceDir === '') {
+      throw fail('bot/refused', 'no workspace is set')
+    }
+    let full
+    try {
+      full = resolveInside(workspaceDir, file)
+    } catch (error) {
+      throw fail('bot/refused', error?.message ?? 'path is outside the workspace')
+    }
+    let info
+    try {
+      info = statSync(full)
+    } catch {
+      return undefined
+    }
+    if (!info.isFile()) return undefined
+    if (info.size > MAX_FILE_BYTES) {
+      throw fail('bot/refused', `file is over ${MAX_FILE_BYTES} bytes`)
+    }
+    const text = readFileSync(full, 'utf8')
+    return { whole: true, text, length: text.length, file }
+  }
+
+  function roomProgress(body) {
+    const sessionId = typeof body.roomId === 'string' ? body.roomId : ''
+    if (sessionId === '') return []
+    const key = parseSessionKey(sessionId)
+    let group = null
+    if (key !== null) group = key.kind === 'dm' ? dmGroupName(key.name) : key.name
+    else if (data.getGroup(sessionId)) group = sessionId
+    else if (data.getBot(sessionId)) group = dmGroupName(sessionId)
+    if (group === null || !data.getGroup(group)) return []
+    const current = turns.get(group)
+    if (!current) return []
+    const currentEntry = current.bots[0] ?? null
+    const speaking = currentEntry && (currentEntry.phase === 'thinking' || currentEntry.phase === 'tool')
+      ? [currentEntry.botId]
+      : []
+    const entry = {
+      callId: current.turnId,
+      replies: [],
+      speaking,
+      current: currentEntry?.botId ?? null,
+      next: current.next.slice(),
+      phase: current.phase,
+    }
+    return [entry]
+  }
+
+  function taskNote(body) {
+    const roomId = botNameOf(body.roomId)
+    const id = typeof body.id === 'string' ? body.id.trim() : ''
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (roomId === '' || id === '' || text === '') throw fail('bot/invalid', 'room id, task id and text must be given')
+    if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
+    try {
+      data.addGroupTask({ group: roomId, taskId: id, text })
+    } catch (error) { throw storeError(error) }
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function taskCancel(body) {
+    const roomId = botNameOf(body.roomId)
+    const id = typeof body.id === 'string' ? body.id.trim() : ''
+    if (roomId === '' || id === '') throw fail('bot/invalid', 'room id and task id must be given')
+    if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
+    data.cancelGroupTask(roomId, id)
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function usageView(body) {
+    const counts = data.usageCounts()
+    const hourKey = (at) => new Date(at).toISOString().slice(0, 13).replace('T', ' ')
+    const now = Date.now()
+    const owners = []
+    const models = []
+    const rows = []
+    const pushRow = (ownerIdx, groupName, startAt) => {
+      if (counts.messages === 0 && counts.toolCalls === 0) return
+      rows.push([hourKey(startAt), ownerIdx, 0, groupName ? 'group' : 'chat', counts.messages, 0, 0, 0, counts.toolCalls])
+    }
+    // One owner per bot (kind bot) and per visible group (kind room). Hour and
+    // kind come from the real first activity, not an estimate. Token slots are
+    // 0: the store keeps no token counts, so the page sums its bars to 0 and
+    // shows "No usage yet" through its rows.length test below.
+    let at = 0
+    const model = data.listBots()[0] ? data.listBots()[0].model ?? '' : ''
+    models.push({ key: 'fx', name: model === '' ? 'fx-bot' : model, model: model === '' ? 'fx-bot' : model })
+    for (const bot of data.listBots()) {
+      owners.push({ key: `bot:${bot.name}`, id: bot.name, name: bot.name, kind: 'bot' })
+      at += 1
+    }
+    for (const group of data.listGroups().filter((item) => !item.name.startsWith('dm-'))) {
+      owners.push({ key: `room:${group.name}`, id: group.name, name: group.name, kind: 'room' })
+      at += 1
+    }
+    const startAt = counts.since ? Date.parse(counts.since) : now
+    if (counts.messages > 0 || counts.turns > 0 || counts.toolCalls > 0 || counts.approvals > 0) {
+      rows.push([hourKey(Number.isFinite(startAt) ? startAt : now), 0, 0, 'chat', counts.messages, 0, 0, 0, counts.toolCalls])
+    }
+    return {
+      now: hourKey(now),
+      rows,
+      owners,
+      models,
+      kinds: ['chat', 'group'],
+      scanning: false,
+      counts,
+    }
+  }
+
+  function runStats(body) {
+    const botId = botNameOf(body.botId ?? body.bot ?? body.id)
+    if (botId === '') throw fail('bot/invalid', 'bot id must not be empty')
+    const bot = data.getBot(botId)
+    if (!bot) throw fail('bot/not-found', `no such bot "${botId}"`)
+    const mine = data.usageCounts().bots[botId] ?? { messages: 0, turns: 0, toolCalls: 0, approvals: 0 }
+    return {
+      sessionStats: { turns: mine.turns },
+      tokenUsage: null,
+      contextPressure: null,
+      counts: mine,
+    }
+  }
+
+  function scheduleTiming(task) {
+    const when = task?.when ?? {}
+    const kind = typeof when.kind === 'string' && when.kind !== '' ? when.kind : ''
+    let timing
+    if (kind === 'at' && typeof when.at === 'string') timing = when.at
+    else if (kind === 'every' && Number.isFinite(Number(when.minutes))) timing = `${when.minutes}m`
+    else if ((kind === 'daily' || kind === 'weekly') && typeof when.time === 'string') timing = when.time
+    else throw fail('bot/invalid', 'a schedule needs a time')
+    return { kind, timing, raw: when }
+  }
+
+  function scheduleView() {
+    const tasks = data.listSchedules().map((row) => {
+      let scheduledAt = null
+      if (row.kind === 'at') {
+        const parsed = Date.parse(row.timing)
+        scheduledAt = Number.isFinite(parsed) ? new Date(parsed).toISOString() : null
+      }
+      const task = {
+        id: String(row.id),
+        sessionId: row.bot ? sessionKey('dm', row.bot) : sessionKey('room', row.group),
+        botId: row.bot ?? undefined,
+        roomId: row.group ?? undefined,
+        title: row.title,
+        prompt: row.prompt ?? undefined,
+        script: row.script ?? undefined,
+        mode: row.mode,
+        kind: row.kind,
+        status: row.enabled ? 'active' : 'paused',
+        timeZone: undefined,
+        scheduledAt,
+        everySeconds: row.kind === 'every' ? Number(String(row.timing).replace(/m$/, '')) * 60 : undefined,
+        time: row.kind === 'daily' || row.kind === 'weekly' ? row.timing : undefined,
+        weekdays: undefined,
+        expression: undefined,
+      }
+      return task
+    })
+    return {
+      tasks,
+      available: false,
+      scriptAvailable: false,
+      pending: false,
+      canEnable: false,
+      canPause: true,
+      restartRequired: false,
+      reason: 'disabled',
+    }
+  }
+
+  function scheduleCreate(body) {
+    const target = typeof body.target === 'string' ? body.target.trim() : ''
+    const title = typeof body.title === 'string' ? body.title.trim() : ''
+    if (target === '' || title === '') throw fail('bot/invalid', 'a schedule needs a target and a title')
+    const { kind, timing } = scheduleTiming(body)
+    const mode = body.mode === 'script' ? 'script' : 'prompt'
+    let bot = null
+    let group = null
+    if (data.getBot(target)) bot = target
+    else if (data.getGroup(target)) group = target
+    else throw fail('bot/not-found', `no such bot or group "${target}"`)
+    let row
+    try {
+      row = data.createSchedule({
+        bot,
+        group,
+        title,
+        prompt: typeof body.prompt === 'string' ? body.prompt : null,
+        script: typeof body.script === 'string' ? body.script : null,
+        mode,
+        kind,
+        timing,
+      })
+    } catch (error) { throw storeError(error) }
+    bump()
+    emitFeed('roster', {})
+    return scheduleView()
+  }
+
+  function scheduleDelete(body) {
+    const id = Number(body.id)
+    if (!Number.isInteger(id) || id < 1) throw fail('bot/invalid', 'schedule id must be given')
+    if (!data.getSchedule(id)) throw fail('bot/not-found', `no such schedule "${id}"`)
+    data.deleteSchedule(id)
+    bump()
+    emitFeed('roster', {})
+    return scheduleView()
+  }
+
+  function schedulePause(body) {
+    const id = Number(body.id)
+    if (!Number.isInteger(id) || id < 1) throw fail('bot/invalid', 'schedule id must be given')
+    if (!data.getSchedule(id)) throw fail('bot/not-found', `no such schedule "${id}"`)
+    const active = body.active === true
+    data.setScheduleEnabled(id, active)
+    bump()
+    emitFeed('roster', {})
+    return scheduleView()
+  }
+
+  function scheduleRun(body) {
+    const id = Number(body.id)
+    if (!Number.isInteger(id) || id < 1) throw fail('bot/invalid', 'schedule id must be given')
+    const row = data.getSchedule(id)
+    if (!row) throw fail('bot/not-found', `no such schedule "${id}"`)
+    return {
+      view: scheduleView(),
+      result: { outcome: 'error', error: 'scheduled tasks do not run yet', durationMs: 0 },
+    }
+  }
+
+  function scheduleEnable() {
+    return scheduleView()
+  }
+
+  function memorySubject(body) {
+    const roomId = botNameOf(body.roomId)
+    const botId = botNameOf(body.botId)
+    if (roomId !== '' && body.botId === undefined) {
+      if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
+      return { group: roomId, bot: null }
+    }
+    if (botId === '') throw fail('bot/invalid', 'bot id or room id must be given')
+    if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+    return { bot: botId, group: null }
+  }
+
+  function memoryEntryOf(note) {
+    const scope = note.group ? 'team' : 'own'
+    return {
+      scope,
+      topic: null,
+      text: note.text,
+      added: note.createdAt ? new Date(note.createdAt).toISOString().slice(0, 10) : '',
+      by: null,
+      source: null,
+      until: null,
+      expired: false,
+      pinned: false,
+      id: note.id,
+      group: note.group,
+      bot: note.bot,
+      createdAt: note.createdAt,
+      tags: note.tags,
+    }
+  }
+
+  function memoryView(body) {
+    const subject = memorySubject(body)
+    let notes
+    let scopes
+    if (subject.group) {
+      notes = data.memoryNotes({ bot: data.listMembers(subject.group)[0]?.bot ?? '', group: subject.group })
+      // A group view lists every member's shared notes for that group.
+      const seen = new Set()
+      const all = []
+      for (const member of data.listMembers(subject.group)) {
+        for (const note of data.memoryNotes({ bot: member.bot, group: subject.group })) {
+          if (!seen.has(note.id)) { seen.add(note.id); all.push(note) }
+        }
+      }
+      notes = all.sort((a, b) => b.id - a.id)
+      scopes = ['group']
+    } else {
+      notes = data.memoryNotes({ bot: subject.bot })
+      scopes = ['own', 'team']
+    }
+    const entries = notes.map(memoryEntryOf)
+    const sizes = { own: 0, team: 0, group: 0 }
+    for (const entry of entries) sizes[entry.scope] = (sizes[entry.scope] ?? 0) + entry.text.length
+    const limits = { own: 4096, team: 4096, group: 4096 }
+    const keys = { own: subject.bot ?? (subject.group ? `room:${subject.group}` : ''), team: 'team', group: subject.group ?? '' }
+    return {
+      entries,
+      summary: null,
+      fresh: false,
+      summarizing: false,
+      error: null,
+      sizes,
+      limits,
+      keys,
+      places: [],
+      tidy: null,
+      ownerKey: subject.group ? `room:${subject.group}` : `bot:${subject.bot}`,
+    }
+  }
+
+  function memoryAsk(body) {
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (text === '') throw fail('bot/invalid', 'question must not be empty')
+    const subject = memorySubject(body)
+    const view = memoryView(body)
+    const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+    const scored = []
+    for (const entry of view.entries) {
+      const hay = `${entry.text} ${entry.tags ?? ''}`.toLowerCase()
+      let score = 0
+      for (const word of words) if (hay.includes(word)) score += 1
+      if (score > 0) scored.push({ entry, score })
+    }
+    scored.sort((a, b) => b.score - a.score || b.entry.id - a.entry.id)
+    const hits = scored.slice(0, 5)
+    let reply
+    if (hits.length === 0) reply = 'No note matches that question.'
+    else reply = hits.map((hit) => hit.entry.text).join('\n')
+    return { reply, changes: [], view }
+  }
+
   function startTurn({ group, bots, text, onReply = null, onComplete = null }) {
     const turnId = newTurnId()
     for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
@@ -980,6 +1411,47 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return createRoom(body)
       case 'update-room':
         return updateRoom(body)
+      case 'file-text':
+        return fileText(body)
+      case 'room-progress':
+        return roomProgress(body)
+      case 'earlier':
+        return earlierPage(data, body.sessionId, body.cursor)
+      case 'group-rows': {
+        const roomId = typeof body.roomId === 'string' ? body.roomId : ''
+        const key = parseSessionKey(roomId)
+        const group = key !== null ? (key.kind === 'dm' ? dmGroupName(key.name) : key.name) : roomId
+        const from = typeof body.from === 'number' ? body.from : Number(body.from)
+        if (!Number.isFinite(from)) throw fail('bot/invalid', 'group-rows needs a from row')
+        const to = body.to === undefined ? undefined : Number(body.to)
+        return groupRowsPage(data, group, { from, to })
+      }
+      case 'task-note':
+        return taskNote(body)
+      case 'task-cancel':
+        return taskCancel(body)
+      case 'usage':
+        return usageView(body)
+      case 'run-stats':
+        return runStats(body)
+      case 'schedules':
+        return scheduleView()
+      case 'schedule-create':
+        return scheduleCreate(body)
+      case 'schedule-delete':
+        return scheduleDelete(body)
+      case 'schedule-pause':
+        return schedulePause(body)
+      case 'schedule-run':
+        return scheduleRun(body)
+      case 'schedule-enable':
+        return scheduleEnable()
+      case 'schedule-test':
+        return { result: { outcome: 'error', error: 'scheduled tasks do not run yet', durationMs: 0 } }
+      case 'memory-view':
+        return memoryView(body)
+      case 'memory-ask':
+        return memoryAsk(body)
       default:
         throw fail('bot/not-found', `fx-bot does not serve "${endpoint}" yet`)
     }

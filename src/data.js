@@ -26,6 +26,8 @@ const MAX_INSTRUCTIONS_BYTES = 60 * 1024
 const MAX_MODEL_CHARS = 200
 const MAX_MEMORY_BYTES = 4 * 1024
 const MAX_TOOL_ARGS_CHARS = 1000
+const MAX_TASK_TEXT_BYTES = 4 * 1024
+const MAX_SCHEDULE_TEXT_BYTES = 16 * 1024
 
 function stamp() {
   return new Date().toISOString()
@@ -90,6 +92,22 @@ function groupRow(row) {
     name: row.name,
     adminBot: row.admin_bot,
     replyMode: row.reply_mode,
+    createdAt: row.created_at,
+  }
+}
+
+function scheduleRow(row) {
+  return {
+    id: row.id,
+    bot: row.bot,
+    group: row.group_name,
+    title: row.title,
+    prompt: row.prompt,
+    script: row.script,
+    mode: row.mode,
+    kind: row.kind,
+    timing: row.timing,
+    enabled: row.enabled === 1,
     createdAt: row.created_at,
   }
 }
@@ -169,6 +187,28 @@ export function openData({ file }) {
       decided_at TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, id);
+    CREATE TABLE IF NOT EXISTS group_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_name TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS group_tasks_by_group ON group_tasks (group_name, id);
+    CREATE TABLE IF NOT EXISTS schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bot TEXT,
+      group_name TEXT,
+      title TEXT NOT NULL,
+      prompt TEXT,
+      script TEXT,
+      mode TEXT NOT NULL DEFAULT 'prompt',
+      kind TEXT NOT NULL,
+      timing TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
   `)
 
   // An older database has messages without turn_id. Add it in place, and leave
@@ -230,6 +270,7 @@ export function openData({ file }) {
   const renameBotMemories = db.prepare('UPDATE memories SET bot = ? WHERE bot = ?')
   const renameBotToolCalls = db.prepare('UPDATE group_tool_calls SET bot = ? WHERE bot = ?')
   const renameBotApprovals = db.prepare('UPDATE approvals SET bot = ? WHERE bot = ?')
+  const renameBotSchedules = db.prepare('UPDATE schedules SET bot = ? WHERE bot = ?')
   const renameBotMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
   const renameBotUserMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
 
@@ -245,6 +286,8 @@ export function openData({ file }) {
   const renameGroupToolCalls = db.prepare('UPDATE group_tool_calls SET group_name = ? WHERE group_name = ?')
   const renameGroupApprovals = db.prepare('UPDATE approvals SET group_name = ? WHERE group_name = ?')
   const renameGroupMemories = db.prepare('UPDATE memories SET group_name = ? WHERE group_name = ?')
+  const renameGroupTasks = db.prepare('UPDATE group_tasks SET group_name = ? WHERE group_name = ?')
+  const renameGroupSchedules = db.prepare('UPDATE schedules SET group_name = ? WHERE group_name = ?')
 
   const insertMember = db.prepare('INSERT OR IGNORE INTO group_members (group_name, bot, joined_at) VALUES (?, ?, ?)')
   const deleteMember = db.prepare('DELETE FROM group_members WHERE group_name = ? AND bot = ?')
@@ -256,6 +299,7 @@ export function openData({ file }) {
   const dropBotMembers = db.prepare('DELETE FROM group_members WHERE bot = ?')
   const dropBotSessions = db.prepare('DELETE FROM sessions WHERE bot = ?')
   const dropBotMemories = db.prepare('DELETE FROM memories WHERE bot = ?')
+  const dropBotSchedules = db.prepare('DELETE FROM schedules WHERE bot = ?')
   const countBotGroups = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE bot = ?')
   const countBotSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE bot = ?')
   const countBotMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE bot = ?')
@@ -267,6 +311,8 @@ export function openData({ file }) {
   const dropGroupSessions = db.prepare('DELETE FROM sessions WHERE group_name = ?')
   const dropGroupMessages = db.prepare('DELETE FROM messages WHERE group_name = ?')
   const dropGroupMemories = db.prepare('DELETE FROM memories WHERE group_name = ?')
+  const dropGroupTasks = db.prepare('DELETE FROM group_tasks WHERE group_name = ?')
+  const dropGroupSchedules = db.prepare('DELETE FROM schedules WHERE group_name = ?')
   const countGroupMembers = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE group_name = ?')
   const countGroupSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE group_name = ?')
   const countGroupMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ?')
@@ -294,6 +340,60 @@ export function openData({ file }) {
   )
   const readApprovalById = db.prepare('SELECT id, group_name, bot, turn_id, name, args, status, created_at FROM approvals WHERE id = ?')
   const decideApprovalRow = db.prepare("UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
+
+  const insertGroupTask = db.prepare('INSERT INTO group_tasks (group_name, task_id, text, state, created_at) VALUES (?, ?, ?, ?, ?)')
+  const readGroupTasks = db.prepare('SELECT id, group_name, task_id, text, state, created_at FROM group_tasks WHERE group_name = ? ORDER BY id')
+  const cancelGroupTaskRow = db.prepare("UPDATE group_tasks SET state = 'cancelled' WHERE group_name = ? AND task_id = ?")
+
+  const insertSchedule = db.prepare(
+    'INSERT INTO schedules (bot, group_name, title, prompt, script, mode, kind, timing, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  )
+  const readSchedules = db.prepare('SELECT id, bot, group_name, title, prompt, script, mode, kind, timing, enabled, created_at FROM schedules ORDER BY id')
+  const readSchedule = db.prepare('SELECT id, bot, group_name, title, prompt, script, mode, kind, timing, enabled, created_at FROM schedules WHERE id = ?')
+  const dropSchedule = db.prepare('DELETE FROM schedules WHERE id = ?')
+  const writeScheduleEnabled = db.prepare('UPDATE schedules SET enabled = ? WHERE id = ?')
+
+  const readOwnNotes = db.prepare(
+    'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE bot = ? AND group_name IS NULL ORDER BY id DESC LIMIT ?',
+  )
+  const readGroupNotes = db.prepare(
+    'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE group_name = ? ORDER BY id DESC LIMIT ?',
+  )
+  const readBotGroupNotes = db.prepare(
+    'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE bot = ? AND group_name = ? ORDER BY id DESC LIMIT ?',
+  )
+  const readTurnRows = db.prepare(
+    'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND turn_id = ? ORDER BY id',
+  )
+  const readMessageRange = db.prepare(
+    'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND id >= ? AND (? IS NULL OR id <= ?) ORDER BY id',
+  )
+  const readFirstMessage = db.prepare('SELECT created_at FROM messages WHERE group_name = ? ORDER BY id ASC LIMIT 1')
+  const countBotTurns = db.prepare(`
+    SELECT COUNT(*) AS n FROM (
+      SELECT turn_id FROM messages WHERE author = ? AND turn_id IS NOT NULL
+      UNION
+      SELECT turn_id FROM group_tool_calls WHERE bot = ? AND turn_id IS NOT NULL
+    )
+  `)
+  const countAllMessages = db.prepare('SELECT COUNT(*) AS n FROM messages')
+  const countAllToolCalls = db.prepare('SELECT COUNT(*) AS n FROM group_tool_calls')
+  const countAllApprovals = db.prepare('SELECT COUNT(*) AS n FROM approvals')
+  const countAllTurns = db.prepare('SELECT COUNT(DISTINCT turn_id) AS n FROM messages WHERE turn_id IS NOT NULL')
+  const countBotMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE author = ?')
+  const countBotToolCalls = db.prepare('SELECT COUNT(*) AS n FROM group_tool_calls WHERE bot = ?')
+  const countBotApprovals = db.prepare('SELECT COUNT(*) AS n FROM approvals WHERE bot = ?')
+  const allGroupMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ?')
+  const allGroupToolCalls = db.prepare('SELECT COUNT(*) AS n FROM group_tool_calls WHERE group_name = ?')
+  const allGroupApprovals = db.prepare('SELECT COUNT(*) AS n FROM approvals WHERE group_name = ?')
+  const countGroupTurns = db.prepare('SELECT COUNT(DISTINCT turn_id) AS n FROM messages WHERE group_name = ? AND turn_id IS NOT NULL')
+  const readFirstActivity = db.prepare(`
+    SELECT MIN(created_at) AS first_at FROM (
+      SELECT created_at FROM messages
+      UNION ALL SELECT created_at FROM group_tool_calls
+      UNION ALL SELECT created_at FROM approvals
+    )
+  `)
 
   const data = {
     file,
@@ -454,6 +554,7 @@ export function openData({ file }) {
         renameBotMemories.run(changes.name, name)
         renameBotToolCalls.run(changes.name, name)
         renameBotApprovals.run(changes.name, name)
+        renameBotSchedules.run(changes.name, name)
         renameBotMessages.run(changes.name, name)
         renameBotUserMessages.run(`you:${changes.name}`, `you:${name}`)
         const dmOld = `dm-${name}`
@@ -466,6 +567,8 @@ export function openData({ file }) {
           renameGroupToolCalls.run(dmNew, dmOld)
           renameGroupApprovals.run(dmNew, dmOld)
           renameGroupMemories.run(dmNew, dmOld)
+          renameGroupTasks.run(dmNew, dmOld)
+          renameGroupSchedules.run(dmNew, dmOld)
         }
         return data.getBot(changes.name)
       }
@@ -524,6 +627,8 @@ export function openData({ file }) {
       renameGroupToolCalls.run(nextName, name)
       renameGroupApprovals.run(nextName, name)
       renameGroupMemories.run(nextName, name)
+      renameGroupTasks.run(nextName, name)
+      renameGroupSchedules.run(nextName, name)
       return data.getGroup(nextName)
     },
 
@@ -625,6 +730,7 @@ export function openData({ file }) {
       dropBotApprovals.run(name)
       dropBotToolCalls.run(name)
       dropBotMessages.run(name, `you:${name}`)
+      dropBotSchedules.run(name)
       dropBot.run(name)
       return footprint
     },
@@ -649,6 +755,8 @@ export function openData({ file }) {
       dropGroupMessages.run(name)
       dropGroupToolCalls.run(name)
       dropGroupMemories.run(name)
+      dropGroupTasks.run(name)
+      dropGroupSchedules.run(name)
       dropGroupApprovals.run(name)
       dropGroup.run(name)
       return footprint
@@ -747,7 +855,186 @@ export function openData({ file }) {
       }))
     },
 
-    close() {
+    /** One turn's rows in a group, oldest first. */
+  turnRows(group, turnId) {
+    assertName(group, 'group')
+    if (typeof turnId !== 'string' || turnId === '') return []
+    return readTurnRows.all(group, turnId).map((row) => ({
+      id: row.id,
+      author: row.author,
+      text: row.text,
+      turnId: row.turn_id,
+      createdAt: row.created_at,
+    }))
+  },
+
+  /**
+   * Messages in one id range, oldest first. `from` is the first id;
+   * `to` null means no top end. The window asks for these by a relay result's
+   * `from`/`to`, which are message ids in this store.
+   */
+  messageRange(group, { from, to = null } = {}) {
+    assertName(group, 'group')
+    const start = Math.trunc(Number(from))
+    if (!Number.isFinite(start) || start < 1) return []
+    const end = to === null || to === undefined ? null : Math.trunc(Number(to))
+    if (end !== null && (!Number.isFinite(end) || end < start)) return []
+    return readMessageRange.all(group, start, end, end).map((row) => ({
+      id: row.id,
+      author: row.author,
+      text: row.text,
+      turnId: row.turn_id,
+      createdAt: row.created_at,
+    }))
+  },
+
+  /**
+   * Notes for the memory panel: a bot's own notes (group null) and the
+   * notes shared with its groups. Newest first. The window reads group null
+   * as the bot scope and a named group as the team scope; it cannot tell a
+   * note's author bot from the store, so `by` is left to the reader.
+   */
+  memoryNotes({ bot, group = null, limit = 100 } = {}) {
+    assertName(bot, 'bot')
+    const n = Math.min(Math.max(Math.trunc(Number(limit)) || 100, 1), 200)
+    const map = (row) => ({
+      id: row.id,
+      bot: row.bot,
+      group: row.group_name,
+      text: row.text,
+      tags: row.tags,
+      createdAt: row.created_at,
+    })
+    if (group !== null && group !== undefined) {
+      assertName(group, 'group')
+      const shared = readBotGroupNotes.all(bot, group, n).map(map)
+      const own = readOwnNotes.all(bot, n).map(map)
+      return [...shared, ...own].sort((a, b) => b.id - a.id).slice(0, n)
+    }
+    const out = readOwnNotes.all(bot, n).map(map)
+    for (const name of data.groupsForBot(bot)) {
+      for (const row of readGroupNotes.all(name, n).map(map)) {
+        if (!out.some((note) => note.id === row.id)) out.push(row)
+      }
+    }
+    return out.sort((a, b) => b.id - a.id).slice(0, n)
+  },
+
+  /**
+   * Counts the store really has: messages, distinct turns, tool calls and
+   * approvals, in total and per bot and per group. No token numbers: the
+   * store does not keep them. `since` is the first logged activity.
+   */
+  usageCounts() {
+    const num = (row) => Number(row?.n ?? 0)
+    const first = readFirstActivity.get()
+    return {
+      messages: num(countAllMessages.get()),
+      turns: num(countAllTurns.get()),
+      toolCalls: num(countAllToolCalls.get()),
+      approvals: num(countAllApprovals.get()),
+      since: first?.first_at ?? null,
+      bots: Object.fromEntries(data.listBots().map((bot) => [bot.name, {
+        messages: num(countBotMessages.get(bot.name)),
+        turns: num(countBotTurns.get(bot.name, bot.name)),
+        toolCalls: num(countBotToolCalls.get(bot.name)),
+        approvals: num(countBotApprovals.get(bot.name)),
+      }])),
+      groups: Object.fromEntries(data.listGroups().map((group) => [group.name, {
+        messages: num(allGroupMessages.get(group.name)),
+        turns: num(countGroupTurns.get(group.name)),
+        toolCalls: num(allGroupToolCalls.get(group.name)),
+        approvals: num(allGroupApprovals.get(group.name)),
+      }])),
+    }
+  },
+
+  /** The oldest message time in a group, or null when it has no rows. */
+  firstMessageAt(group) {
+    assertName(group, 'group')
+    const row = readFirstMessage.get(group)
+    return row ? row.created_at : null
+  },
+
+  /**
+   * A task-note on the group task board. The board itself is drawn from
+   * `state` tasks this server does not build yet, so the note is kept here
+   * and read back by `groupTasks`; a cancel only sets its state.
+   */
+  addGroupTask({ group, taskId, text }) {
+    assertName(group, 'group')
+    if (!readGroup.get(group)) throw new Error(`no such group "${group}"`)
+    if (typeof taskId !== 'string' || taskId.trim() === '') throw new Error('task id must be a non-empty string')
+    checkText(text, 'text', MAX_TASK_TEXT_BYTES)
+    const at = stamp()
+    const result = insertGroupTask.run(group, taskId.trim(), text, 'open', at)
+    return { id: Number(result.lastInsertRowid), group, taskId: taskId.trim(), text, state: 'open', createdAt: at }
+  },
+
+  groupTasks(group) {
+    assertName(group, 'group')
+    return readGroupTasks.all(group).map((row) => ({
+      id: row.id,
+      group: row.group_name,
+      taskId: row.task_id,
+      text: row.text,
+      state: row.state,
+      createdAt: row.created_at,
+    }))
+  },
+
+  /** Returns true when a note row for that task was set cancelled. */
+  cancelGroupTask(group, taskId) {
+    assertName(group, 'group')
+    if (typeof taskId !== 'string' || taskId.trim() === '') throw new Error('task id must be a non-empty string')
+    return cancelGroupTaskRow.run(group, taskId.trim()).changes > 0
+  },
+
+  createSchedule({ bot = null, group = null, title, prompt = null, script = null, mode = 'prompt', kind, timing }) {
+    if (bot !== null && bot !== undefined) {
+      assertName(bot, 'bot')
+      if (!readBot.get(bot)) throw new Error(`no such bot "${bot}"`)
+    }
+    if (group !== null && group !== undefined) {
+      assertName(group, 'group')
+      if (!readGroup.get(group)) throw new Error(`no such group "${group}"`)
+    }
+    if (bot == null && group == null) throw new Error('a schedule needs a bot or a group')
+    checkText(title, 'title', MAX_SCHEDULE_TEXT_BYTES)
+    if (typeof kind !== 'string' || kind.trim() === '') throw new Error('kind must be a non-empty string')
+    if (typeof timing !== 'string' || timing.trim() === '') throw new Error('timing must be a non-empty string')
+    const cleanPrompt = prompt === null || prompt === undefined ? null : checkText(prompt, 'prompt', MAX_SCHEDULE_TEXT_BYTES)
+    const cleanScript = script === null || script === undefined ? null : checkText(script, 'script', MAX_SCHEDULE_TEXT_BYTES)
+    if (mode !== 'prompt' && mode !== 'script') throw new Error('mode must be "prompt" or "script"')
+    const safeMode = mode === 'script' ? 'script' : 'prompt'
+    if (safeMode === 'script' && cleanScript === null) throw new Error('script must be a non-empty string')
+    if (safeMode === 'prompt' && cleanPrompt === null) throw new Error('prompt must be a non-empty string')
+    const at = stamp()
+    const result = insertSchedule.run(bot ?? null, group ?? null, title, cleanPrompt, cleanScript, safeMode, kind.trim(), timing.trim(), 1, at)
+    return data.getSchedule(Number(result.lastInsertRowid))
+  },
+
+  listSchedules() {
+    return readSchedules.all().map(scheduleRow)
+  },
+
+  getSchedule(id) {
+    const row = readSchedule.get(id)
+    return row ? scheduleRow(row) : null
+  },
+
+  deleteSchedule(id) {
+    return dropSchedule.run(id).changes > 0
+  },
+
+  /** `active` true enables the row; false pauses it. */
+  setScheduleEnabled(id, active) {
+    const result = writeScheduleEnabled.run(active === true ? 1 : 0, id)
+    if (result.changes === 0) return null
+    return data.getSchedule(id)
+  },
+
+  close() {
       db.close()
     },
   }
