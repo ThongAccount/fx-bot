@@ -40,12 +40,29 @@ export function approvalText(name, args) {
 export function createApprovals({ data, wait: givenWait = null, onChanged = () => {} }) {
   let wait = givenWait
   const waiting = new Map()
+  const extraChanged = new Set()
+
+  // The one wake-up another surface can join without replacing the window's:
+  // the plain page's reply stream hears the same ask change, so its status
+  // line can say the bot is waiting for the user's answer.
+  function notify(approval) {
+    try { onChanged(approval) } catch { /* a closed surface */ }
+    for (const fn of extraChanged) {
+      try { fn(approval) } catch { /* a closed surface */ }
+    }
+  }
 
   const approvals = {
     onChanged,
 
     /** Set the answering surface (the window waiter, or the REPL line). */
     setWait(fn) { wait = typeof fn === 'function' ? fn : null },
+
+    /** Hear every ask change beside `onChanged`. Returns the unsubscribe. */
+    addOnChanged(fn) {
+      extraChanged.add(fn)
+      return () => extraChanged.delete(fn)
+    },
 
     /**
      * The ask a tool call makes before it runs. `wait` is the surface that
@@ -55,7 +72,7 @@ export function createApprovals({ data, wait: givenWait = null, onChanged = () =
      * all, deny: never silently allow.
      */
     async ask(approval) {
-      onChanged(approval)
+      notify(approval)
       let allowed = false
       if (typeof wait === 'function') {
         try {
@@ -68,7 +85,7 @@ export function createApprovals({ data, wait: givenWait = null, onChanged = () =
       if (row && row.status === 'pending') {
         data.decideApproval(approval.id, allowed ? 'allowed' : 'denied')
       }
-      onChanged(approval)
+      notify(approval)
       return allowed
     },
 
@@ -81,7 +98,7 @@ export function createApprovals({ data, wait: givenWait = null, onChanged = () =
         waiting.delete(Number(id))
         pending(allow === true)
       }
-      onChanged(decided)
+      notify(decided)
       return true
     },
 

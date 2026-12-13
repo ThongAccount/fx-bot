@@ -19,8 +19,14 @@ async function sessionIdFor(data, getAgent, group, bot) {
 /**
  * Yield `{ bot, text }` per bot, in order, or `{ bot, text, error }` when that
  * bot's turn fails. A failed bot does not stop the bots after it.
+ *
+ * `onProgress(status)` hears the turn move, in the order it happens:
+ * `{ group, bot, turnId, phase, tool }` with phase `thinking` while the model
+ * runs, `tool` while a tool call runs (`tool` names it), and `error` when the
+ * bot's turn fails. The web layer turns this into the status line under the
+ * user's message; the REPL keeps printing its own `[tool ...]` lines.
  */
-export async function* askTurn({ data, getAgent, group, bots, message, turnId = newTurnId(), env = process.env }) {
+export async function* askTurn({ data, getAgent, group, bots, message, turnId = newTurnId(), env = process.env, onProgress = null }) {
   for (const bot of bots) {
     const botRow = data.getBot(bot)
     const sessionId = await sessionIdFor(data, getAgent, group, bot)
@@ -30,14 +36,21 @@ export async function* askTurn({ data, getAgent, group, bots, message, turnId = 
     const turn = session.prompt(replyPrompt({ data, group, turnId, message }))
     logEvent('turn_start', `session=${sessionId} messageId=${turn.messageId} bot=${bot} model=${model}`, {})
     let text = ''
+    const progress = (phase, tool = null) => {
+      if (typeof onProgress !== 'function') return
+      try { onProgress({ group, bot, turnId, phase, tool }) } catch { /* a closed surface */ }
+    }
+    progress('thinking')
     try {
       for await (const event of turn) {
         if (event.type === 'text_delta') {
           text += event.delta
         } else if (event.type === 'tool_start') {
           logEvent('tool_start', `name=${event.name} id=${event.id}`, {})
+          progress('tool', event.name)
         } else if (event.type === 'tool_end') {
           logEvent('tool_end', `name=${event.name} isError=${event.isError}`, {})
+          progress('thinking')
         }
       }
       const result = await turn.result
@@ -45,6 +58,7 @@ export async function* askTurn({ data, getAgent, group, bots, message, turnId = 
       if (result.stopReason === 'error') {
         const detail = result.error?.message ?? 'unknown error'
         logEvent('error', `message=${detail}`, {})
+        progress('error')
         yield { bot, text, error: detail }
         continue
       }
@@ -53,6 +67,7 @@ export async function* askTurn({ data, getAgent, group, bots, message, turnId = 
     } catch (error) {
       const detail = error?.message ?? String(error)
       logEvent('error', `thrown=${detail}`, {})
+      progress('error')
       yield { bot, text, error: detail }
     }
   }

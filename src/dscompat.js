@@ -120,13 +120,51 @@ function roomEntry(data, group) {
 }
 
 /**
+ * The `turns` map the status line reads, from the compat layer's raw turn
+ * records (one per group, `dm-<bot>` for an own chat) plus the approvals
+ * waiting right now: a bot with a pending ask is `waiting`, whatever phase
+ * its last progress said, and the ask's tool is the one it waits on.
+ */
+export function buildTurnMap(data, turns = {}) {
+  const approvals = data.pendingApprovals().map(approvalCard)
+  const turnMap = {}
+  for (const [group, turn] of Object.entries(turns ?? {})) {
+    const waitingByBot = new Map(approvals.filter((row) => (row.roomId ?? `dm-${row.botId}`) === group).map((row) => [row.botId, row.tool]))
+    turnMap[group] = {
+      groupId: group,
+      turnId: turn.turnId,
+      mode: turn.mode,
+      phase: turn.phase,
+      next: turn.next,
+      bots: (turn.bots ?? []).map((entry) => {
+        const tool = waitingByBot.get(entry.botId) ?? entry.tool
+        return {
+          botId: entry.botId,
+          phase: entry.phase,
+          tool: typeof tool === 'string' && tool !== '' ? tool : null,
+          waiting: waitingByBot.has(entry.botId),
+        }
+      }),
+    }
+  }
+  return turnMap
+}
+
+/**
  * The whole roster, as `POST api/bot {endpoint:'state'}` returns it. Pending
  * approvals ride along as `work`, the shape the window already draws cards
  * from: group cards in the header island and member rows, own-chat cards in
  * the transcript tail. A `dm-<bot>` group is the bot's own chat, so it
  * carries no room id there.
+ *
+ * `turns` (new key, additive) is the turn progress the status line under the
+ * user's message reads: one entry per group (or `dm-<bot>` group) with a turn
+ * running — `{ groupId, turnId, mode, phase, bots: [{ botId, phase, tool,
+ * waiting }] }`. `bots` lists the targets still to answer, the working one
+ * first. A bot that failed carries `phase: 'error'`; a cleared turn leaves
+ * the map, so an old window that ignores `turns` keeps working.
  */
-export function statePayload(data, revision = 1) {
+export function statePayload(data, revision = 1, turns = {}) {
   const bots = data.listBots().map((bot) => botEntry(data, bot))
   const rooms = data.listGroups()
     .filter((group) => !group.name.startsWith('dm-'))
@@ -138,6 +176,7 @@ export function statePayload(data, revision = 1) {
     roomWork[row.roomId] ??= []
     roomWork[row.roomId].push({ botId: row.botId })
   }
+  const turnMap = buildTurnMap(data, turns)
   return {
     revision,
     liveKey: `fx-${revision}`,
@@ -146,7 +185,8 @@ export function statePayload(data, revision = 1) {
     mainBotIds: [],
     bots,
     rooms,
-    work: { bots: {}, rooms: roomWork, approvals },
+    work: { bots: {}, rooms: roomWork, approvals, turns: turnMap },
+    turns: turnMap,
     agents: [],
     sections: [],
     privateArchives: [],
@@ -351,6 +391,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   let idle = Promise.resolve()
   const listeners = new Set()
   const feedListeners = new Set()
+  const turnListeners = new Set()
+  // Turn progress per group id (`dm-<bot>` for an own chat), in run order.
+  // `bots` keeps every target until it answers; the first entry is the one
+  // whose turn it is. A failed bot stays one beat as phase 'error'.
+  const turns = new Map()
 
   const bump = () => {
     revision += 1
@@ -363,14 +408,57 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     }
   }
 
+  // Plain-page subscribers hear the same change a state pull would: one
+  // `turn` event per change, the map as it stands (with waiting derived
+  // from the approvals waiting right now, like `state` shows).
+  const emitTurn = () => {
+    const snapshot = buildTurnMap(data, Object.fromEntries(turns))
+    for (const fn of turnListeners) {
+      try { fn(snapshot) } catch { /* a closed stream */ }
+    }
+  }
+
   // Wake the window when an ask appears or is answered, so the card shows
   // (or goes) at once. The feed also carries 'live', which the window reads
   // as "pull state again"; a revision bump makes that pull take the new work.
   const noteApproval = () => {
     bump()
     emitFeed('live', {})
+    emitTurn()
   }
   if (approvals) approvals.onChanged = noteApproval
+
+  // The status line wakes the same way an approval does: bump the revision
+  // so the next `state` pull takes the new `turns`, and carry `live` on the
+  // feed so the window pulls without waiting for anything else.
+  const noteProgress = () => {
+    bump()
+    emitFeed('live', {})
+    emitTurn()
+  }
+
+  function applyProgress(status) {
+    if (!status || typeof status !== 'object') return
+    const { group, bot, turnId, phase } = status
+    if (typeof group !== 'string' || group === '' || typeof bot !== 'string' || bot === '') return
+    const current = turns.get(group)
+    if (!current || current.turnId !== turnId) return
+    const entry = current.bots.find((item) => item.botId === bot)
+    if (!entry) return
+    if (phase === 'tool') {
+      entry.phase = 'tool'
+      entry.tool = typeof status.tool === 'string' && status.tool !== '' ? status.tool : null
+    } else if (phase === 'error') {
+      entry.phase = 'error'
+      entry.tool = null
+      current.phase = 'error'
+    } else {
+      entry.phase = 'thinking'
+      entry.tool = null
+      if (current.phase === 'error') current.phase = 'thinking'
+    }
+    noteProgress()
+  }
 
   const emitSession = (sessionId, event) => {
     for (const send of listeners) {
@@ -501,14 +589,52 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     return roomEntry(data, group)
   }
 
-  function startTurn({ group, bots, text }) {
+  function startTurn({ group, bots, text, onReply = null, onComplete = null }) {
     const turnId = newTurnId()
     for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
+    const groupRow = data.getGroup(group)
+    const mode = groupRow?.replyMode ?? 'admin'
+    turns.set(group, {
+      turnId,
+      mode,
+      phase: 'thinking',
+      next: bots.slice(),
+      bots: bots.map((bot) => ({ botId: bot, phase: 'thinking', tool: null })),
+    })
+    noteProgress()
     const task = (async () => {
+      const replied = new Set()
       try {
-        for await (const reply of run({ group, bots, message: text, turnId })) {
+        for await (const reply of run({ group, bots, message: text, turnId, onProgress: applyProgress })) {
+          replied.add(reply.bot)
+          const current = turns.get(group)
+          if (current && current.turnId === turnId) {
+            if (reply.error) {
+              // A failed bot's entry stays, as its error line, until the
+              // turn ends (the finally block keeps just the failed entries
+              // in the map). Later bots still run and splice out as they
+              // answer, so in all mode the error line sits beside their
+              // progress instead of replacing it.
+              const failedEntry = current.bots.find((entry) => entry.botId === reply.bot)
+              if (failedEntry) {
+                failedEntry.phase = 'error'
+                failedEntry.tool = null
+              }
+              current.phase = 'error'
+              current.next = current.next.filter((bot) => bot !== reply.bot)
+            } else {
+              const done = current.bots.findIndex((entry) => entry.botId === reply.bot)
+              if (done >= 0) current.bots.splice(done, 1)
+              current.next = current.next.filter((bot) => bot !== reply.bot)
+              if (current.bots.length > 0 && current.phase !== 'error') current.phase = 'thinking'
+            }
+          }
           emitFeed('room', { roomId: group })
+          noteProgress()
           const dm = bots.length === 1 ? ensureDmGroup(bots[0]) : null
+          if (typeof onReply === 'function') {
+            try { onReply(reply) } catch { /* a closed stream */ }
+          }
           if (dm !== null && dm === group) {
             const events = sessionEvents(data, bots[0]).events
             const lastSeq = events.at(-1)?.seq ?? 0
@@ -523,10 +649,37 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
           }
         }
       } catch (error) {
+        const current = turns.get(group)
+        if (current && current.turnId === turnId && current.bots.length > 0) current.phase = 'error'
         emitFeed('error', { code: 'bot/error', message: error?.message ?? String(error) })
       } finally {
+        // The record exactly as it stands at the end, and the bots that
+        // never answered: the one completion a surface (the plain page's
+        // reply stream) ends its wait on, so it fires once however the
+        // turn ended. Snapshotted before any clear, so a cleared turn
+        // still reports an empty, finished record.
+        let final = null
+        const current = turns.get(group)
+        if (current && current.turnId === turnId) {
+          const failed = current.phase === 'error' || current.bots.length > 0
+          if (failed) {
+            for (const entry of current.bots) entry.phase = 'error'
+            current.phase = 'error'
+            current.next = []
+          } else {
+            current.phase = 'done'
+            current.next = []
+          }
+          final = buildTurnMap(data, { [group]: current })[group] ?? null
+          if (!failed) turns.delete(group)
+        }
+        const unanswered = bots.filter((bot) => !replied.has(bot))
         bump()
         emitFeed('room', { roomId: group })
+        noteProgress()
+        if (typeof onComplete === 'function') {
+          try { onComplete({ turnId, group, turn: final, bots: unanswered }) } catch { /* a closed stream */ }
+        }
       }
     })()
     idle = idle.then(() => task).catch(() => {})
@@ -540,7 +693,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         // The window only takes a full answer when the revision moved, so a save
         // that bumps must be visible here at once; `unchanged` never applies.
         const since = typeof body.since === 'number' ? body.since : -1
-        return since === revision ? { revision, liveKey: `fx-${revision}`, unchanged: true } : statePayload(data, revision)
+        return since === revision ? { revision, liveKey: `fx-${revision}`, unchanged: true } : statePayload(data, revision, Object.fromEntries(turns))
       }
       case 'room-chat': {
         const roomId = typeof body.roomId === 'string' ? body.roomId : ''
@@ -644,16 +797,30 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     }
   }
 
-  return {
+    return {
     rpc,
     openFeed,
     openSession,
+    // The plain page reads the same turn progress through `/api/state` and
+    // gets the same live `turn` feed events; both are additive.
+    turnProgress: () => buildTurnMap(data, Object.fromEntries(turns)),
+    subscribeTurns: (fn) => {
+      turnListeners.add(fn)
+      return () => turnListeners.delete(fn)
+    },
+    // A plain-page turn (`/simple`) runs through the same startTurn and
+    // reports its replies back through `onReply`, ending exactly once
+    // through `onComplete`; the caller resolves its reply stream from it
+    // instead of running the engine a second time.
+    startSimpleTurn: ({ group, bots, text, onReply, onComplete }) => startTurn({ group, bots, text, onReply, onComplete }),
     revision: () => revision,
     waitIdle: () => idle,
     close() {
       for (const send of feedListeners) send('error', { code: 'bot/stale', message: 'server closing' })
       feedListeners.clear()
       listeners.clear()
+      turnListeners.clear()
+      turns.clear()
       // Closing the window process denies every waiter, so no turn hangs
       // forever on a dead process. The pending rows stay in the store, so
       // the next start shows them again; a turn in this process ends.
