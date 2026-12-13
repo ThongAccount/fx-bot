@@ -688,6 +688,7 @@ export function apply(ctx) {
   const actions = assembleTeamActions({
     call,
     after,
+    pull,
     store,
     foldWrites,
     panelFolded,

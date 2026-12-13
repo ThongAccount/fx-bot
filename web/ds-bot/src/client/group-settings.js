@@ -6,7 +6,7 @@ import { Card, Row, InlineText, SwitchRow } from './bot-settings.js'
 import { Segmented } from './motion.js'
 import { t } from './i18n.js'
 
-// fx-bot's reply modes for a group (POST /api/groups/:name/mode in src/web.js).
+// fx-bot's reply modes for a group (the `mode` field of update-room).
 export const ROOM_MODES = [
   ['admin', 'Admin'],
   ['all', 'Everyone'],
@@ -61,8 +61,9 @@ export function GroupTodos({ room, actions }) {
         }, '×'))))
 }
 
-// The one group setting fx-bot serves: who answers (POST /api/groups/:name/mode).
-// Everything else the old form edited (name, notice, folder, members, permission,
+// One group setting fx-bot serves on the same path as its other fields:
+// who answers, as the `mode` field of update-room.
+// Everything else the old form edited (notice, folder, permission,
 // approvals) needs an endpoint fx-bot does not have (docs/web-ui-status.md).
 export function GroupSettingsForm({ room, roster, actions, run }) {
   const readOnly = Boolean(roster?.readOnly)
@@ -74,14 +75,7 @@ export function GroupSettingsForm({ room, roster, actions, run }) {
   const update = patch => (readOnly ? undefined : run(actions.updateRoom(room.id, patch)))
   const setMode = (next) => {
     if (readOnly || mode === next) return
-    void run(fetch(`api/groups/${encodeURIComponent(room.name)}/mode`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: next }),
-    }).then((response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    }))
+    void update({ mode: next })
   }
   return h('div', { className: 'bt-bs' },
     h(Card, { title: t('Profile') },

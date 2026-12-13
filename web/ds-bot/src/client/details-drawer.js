@@ -256,7 +256,7 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
   }) : 'idle'
   const usage = useSessions(list => usageOf(list, [part, ...(bot?.parts ?? room?.parts ?? [])]))
   const run = promise => Promise.resolve(promise)
-    .then(() => { setError(''); return true })
+    .then(async (value) => { await actions.refreshRoster?.().catch(() => {}); setError(''); return value })
     .catch(failure => { setError(failure?.message ?? String(failure)); return false })
   const errorLine = error ? h('div', { className: 'bt-error', role: 'alert', style: { padding: 0 } }, error) : null
   if ((bot || room) && view === 'settings') {

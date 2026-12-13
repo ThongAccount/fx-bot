@@ -33,7 +33,7 @@ export function sectionFoldWrites() {
 // source), requests to the host, and the notes the transcript keeps. The shell around the
 // views adds navigation and its own panels. `after` reads the team again once a request
 // is done; `partFor` maps a Bot id, or any part of its chat, to its current part.
-export function teamActions({ call, after, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
+export function teamActions({ call, after, pull, partFor, roster, ui, live, cards, heldCards, turnClock, panelFolded, questionDrafts, foldWrites, earlierMounted }) {
   // A memory is a Bot's or a group chat's; both are opened by id.
   const memoryOf = id => (roster.getSnapshot().roomsById[id] ? { roomId: id } : { botId: id })
   const subjectOf = (snap, id) => snap.byId?.[id]?.id ?? snap.roomsById?.[id]?.id ?? id
@@ -375,6 +375,9 @@ export function teamActions({ call, after, partFor, roster, ui, live, cards, hel
       })
     },
     createBot: payload => after(call('create-bot', payload)),
+    // Read the team again from the save it just made, so the panel and the sidebar
+    // show the new values at once (the same read `after` does).
+    refreshRoster: () => (pull ? pull() : after(Promise.resolve())),
     // The avatar library: photos the user imported once, kept by the host.
     avatarLibrary: (options = {}) => call('avatar-library', options),
     importAvatars: items => call('avatar-import', { items }),
@@ -1380,6 +1383,7 @@ export const SETTINGS_PANEL_IDS = new Set([
 export function assembleTeamActions({
   call,
   after,
+  pull,
   store,
   foldWrites,
   panelFolded,
@@ -1395,6 +1399,7 @@ export function assembleTeamActions({
   const baseActions = teamActions({
     call,
     after,
+    pull,
     partFor,
     roster,
     ui,
