@@ -6,7 +6,7 @@ import { approvalText } from './approvals.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { defaultInstructions } from './data.js'
-import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listSchedules, removeMember, setAdmin, setMode } from './manage.js'
+import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listPermissions, listSchedules, removeMember, setAdmin, setMode, setPermission } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
 import { replyPrompt, runTurn } from './turn.js'
@@ -49,6 +49,8 @@ function usage() {
   out('  :rmbot <bot>              delete a bot, after yes')
   out('  :rmgroup <group>          delete a group, after yes')
   out('  :schedules                list stored schedules (nothing fires them yet)')
+  out('  :perms [group]            list tool permission rules')
+  out('  :perms <group> <bot|*> <tool|*> ask|allow|deny   set a tool permission rule')
   out('  :quit                     leave')
   out('  <text>                    send to the last group and bot')
 }
@@ -460,6 +462,14 @@ async function handle(line) {
     case ':schedules':
       out(listSchedules(data))
       break
+    case ':perms': {
+      const [group, bot, tool, effect] = rest
+      if (rest.length === 0) out(listPermissions(data))
+      else if (rest.length === 1) out(listPermissions(data, group))
+      else if (rest.length === 4) out(setPermission(data, group, bot, tool, effect))
+      else out('Usage: :perms [group] or :perms <group> <bot|*> <tool|*> ask|allow|deny')
+      break
+    }
     case ':help':
       usage()
       break

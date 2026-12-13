@@ -357,6 +357,52 @@ pinned/topic/dates beyond the note date (null/false), `earlier` btw cards
 - `web/ds-bot/src/client/index.js` no longer installs the settings shell, and
   `web/vite.config.mjs` no longer collects its CSS.
 
+## Tool permissions, wave 3
+
+Tool calls no longer ask every time. Rules live in the new
+`tool_permissions` table (id, scope, group_name, bot_name, tool, effect,
+created_at): scope `group` or `bot`, effect `ask`, `allow` or `deny`, and an
+empty tool name (also written `*`) means every tool. One row per
+scope+group+bot+tool, replaced on write. A bot rule wins over a group rule;
+within a scope an exact tool rule wins over the every-tool rule; with no rule
+the default stays `ask`, the old behaviour.
+
+- **Ask path** (`src/tools.js`): rules are read where the approval row is
+  created. `allow` runs the tool with no ask and the call is still recorded;
+  `deny` refuses at once with the same plain sentence a rejected ask returns
+  (`the user refused <tool>, so it did not run…`) and never waits; `ask` is
+  unchanged. Hard guard: `manage_bot`/`manage_group` actions other than
+  `list` always ask, even under an `allow` rule — a rule may deny them, never
+  skip the ask.
+- **Approval card**: pending approvals now carry `alwaysAllow: {scope:
+  'bot', tool}`, which is the flag the card (`approval-card.js`) gates its
+  third button on. Clicking **Always allow** sends choice `always` through
+  `approval-answer`; it answers the ask as allow and writes that bot rule.
+  The card has room for one Always button, so there is no second group-level
+  button: group rules are set from the permission screen and `:perms`.
+- **Endpoints**: `capability-save`, `capability-delete`,
+  `capability-approve` and `bot-capability` (actions.js:627-630) are served
+  from `tool_permissions`. The frontend form sends MCP/skill fields fx-bot
+  does not keep (transport, command, url, content, items); those are accepted
+  and ignored, and the rule is keyed by the capability `name` as the tool.
+  `approved` on a saved capability reads back as allowed through the group
+  rule it wrote. `bot-capability` maps attached/always to `allow`, catalog
+  to `ask`, and off/detached writes no rule. `capabilityStatuses` stays `{}`
+  (no MCP connections exist to report). Every change bumps the revision and
+  emits the roster feed event.
+- **`state`**: additive `permissions` key (all rules), plus per-bot
+  `permissions`/`capabilities`/`packs` (empty lists) and per-room group
+  `permissions`. No existing key renamed or dropped.
+- **REPL**: `:perms` lists rules; `:perms <group> <bot|*> <tool|*> ask|allow|deny`
+  sets one (`*` bot = group scope, `*` tool = every tool).
+- **Cleanup**: deleting a bot drops its bot rules, deleting a room drops its
+  rules, and renaming a bot or room moves the rows, so the table keeps no
+  orphans.
+- **Still not served**: the MCP/skill/pack execution itself (the save form's
+  transport/command/url/content fields have no honest reader here), and
+  `capabilityStatuses` connection states. Group-level Always from the card
+  (see above) is set here instead.
+
 Apache headers of the files that stay are untouched, and the NOTICE is intact.
 
 ## Kept, and why

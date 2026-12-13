@@ -1,5 +1,5 @@
 // The user's own team commands: :add, :remove, :mode, :admin, :dupbot,
-// :rmbot, :rmgroup, :schedules.
+// :rmbot, :rmgroup, :schedules, :perms.
 //
 // They act as the user, not as a bot, so they skip the bot-admin rule that
 // manage_group enforces. Each function returns one line to print: either what
@@ -71,6 +71,36 @@ export function duplicateBot(data, botName) {
   if (!source) return `no such bot "${botName}"`
   const copy = data.duplicateBot(source.name)
   return `duplicated bot ${source.name} as ${copy.name} (no groups, no notes)`
+}
+
+export function listPermissions(data, group) {
+  let rows
+  try {
+    rows = group ? data.permissionsForGroup(group) : data.listPermissions()
+  } catch (error) {
+    return error.message
+  }
+  if (rows.length === 0) return 'no permission rules'
+  return rows.map((row) => {
+    const who = row.scope === 'group' ? `${row.group} *` : `${row.group} ${row.bot}`
+    return `${who} ${row.tool || '*'} ${row.effect}`
+  }).join('\n')
+}
+
+export function setPermission(data, group, bot, tool, effect) {
+  if (!group || !bot || !tool || !effect) {
+    return 'Usage: :perms <group> <bot|*> <tool|*> ask|allow|deny'
+  }
+  if (effect !== 'ask' && effect !== 'allow' && effect !== 'deny') {
+    return `effect must be ask, allow or deny, not "${effect}"`
+  }
+  try {
+    const scope = bot === '*' ? 'group' : 'bot'
+    const row = data.setPermission({ scope, group, bot: scope === 'bot' ? bot : '', tool: tool === '*' ? '' : tool, effect })
+    return `set ${row.group} ${scope === 'group' ? '*' : row.bot} ${row.tool || '*'} ${row.effect}`
+  } catch (error) {
+    return error.message
+  }
 }
 
 export function listSchedules(data) {
