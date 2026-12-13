@@ -1428,6 +1428,7 @@ export const FR = {
   "{first}, {second} and {count} more are waiting for your approval": "{first}, {second} et {count} autres attendent votre approbation",
     "{name} is thinking": "{name} réfléchit",
   "{name} could not finish": "{name} n’a pas pu terminer",
+  "{name} was stopped": "{name} a été arrêté",
   "and {count} more follow": "et {count} autres suivent",
 "Waiting for your approval": "En attente de votre approbation",
   "in its own chat": "dans sa propre discussion",

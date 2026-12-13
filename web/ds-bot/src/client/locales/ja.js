@@ -1428,6 +1428,7 @@ export const JA = {
   "{first}, {second} and {count} more are waiting for your approval": "{first}、{second}、他 {count} 件が承認を待っています",
     "{name} is thinking": "{name} が考え中",
   "{name} could not finish": "{name} が完了できませんでした",
+  "{name} was stopped": "{name} は停止されました",
   "and {count} more follow": "ほかに {count} 件が続きます",
 "Waiting for your approval": "承認待ち",
   "in its own chat": "個別チャット内",

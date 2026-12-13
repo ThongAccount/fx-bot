@@ -1439,6 +1439,7 @@ export const DE = {
   '{first}, {second} and {count} more are waiting for your approval': '{first}, {second} und {count} weitere warten auf deine Freigabe',
     '{name} is thinking': '{name} denkt nach',
   '{name} could not finish': '{name} konnte nicht fertig werden',
+  '{name} was stopped': '{name} wurde gestoppt',
   'and {count} more follow': 'und {count} weitere folgen',
 'Waiting for your approval': 'Wartet auf deine Freigabe',
   'in its own chat': 'im eigenen Chat',

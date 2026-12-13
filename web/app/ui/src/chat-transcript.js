@@ -629,6 +629,7 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
 export function turnStatusLine(entry) {
   const name = entry?.botId ?? ''
   if (entry?.waiting) return t('{name} is waiting for your approval', { name })
+  if (entry?.phase === 'stopped') return t('{name} was stopped', { name })
   if (entry?.phase === 'error') return t('{name} could not finish', { name })
   if (entry?.phase === 'tool' && entry.tool) return t('{bot} is using {name}', { bot: name, name: entry.tool })
   return t('{name} is thinking', { name })

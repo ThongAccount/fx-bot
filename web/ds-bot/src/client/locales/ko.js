@@ -1439,6 +1439,7 @@ export const KO = {
   '{first}, {second} and {count} more are waiting for your approval': '{first}, {second} 외 {count}개가 승인을 기다리는 중',
     '{name} is thinking': '{name}이(가) 생각 중입니다',
   '{name} could not finish': '{name}이(가) 마치지 못했습니다',
+  '{name} was stopped': '{name}이(가) 중단되었습니다',
   'and {count} more follow': '{count}개 더 이어집니다',
 'Waiting for your approval': '승인 대기 중',
   'in its own chat': '개인 대화에서',

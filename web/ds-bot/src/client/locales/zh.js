@@ -1504,6 +1504,7 @@ export const ZH = {
   '{first}, {second} and {count} more are waiting for your approval': '{first}、{second} 等 {total} 个等你批准',
     '{name} is thinking': '{name} 正在思考',
   '{name} could not finish': '{name} 没能完成',
+  '{name} was stopped': '{name} 已停止',
   'and {count} more follow': '还有 {count} 个随后回答',
 'Waiting for your approval': '等你批准',
   'in its own chat': '在自己的对话里',

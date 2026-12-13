@@ -270,6 +270,7 @@ function typingRow(bot) {
 function statusText(entry) {
   if (!entry) return ''
   if (entry.waiting) return `${entry.botId} is waiting for your approval`
+  if (entry.phase === 'stopped') return `${entry.botId} was stopped`
   if (entry.phase === 'error') return `${entry.botId} could not finish`
   if (entry.phase === 'tool' && entry.tool) return `${entry.botId} is using ${entry.tool}`
   return `${entry.botId} is thinking`
