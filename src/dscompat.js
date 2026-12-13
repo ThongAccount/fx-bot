@@ -10,6 +10,8 @@ import { newTurnId } from './context.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
+import { statSync } from 'node:fs'
+import { join, relative } from 'node:path'
 
 const COLOR_COUNT = 8
 const COLORS = ['#7c5cff', '#0f9d8a', '#d4772b', '#2f6fdb', '#c2456b', '#6b8e23', '#8e44ad', '#0e8a9e']
@@ -85,6 +87,7 @@ function botEntry(data, bot) {
     name: bot.name,
     model: resolvedModel(bot),
     ownModel: bot.model ?? null,
+    main: bot.main === true,
     instructions: bot.instructions,
     notes: botNotes(data, bot.name),
     sessionId: sessionKey('dm', bot.name),
@@ -166,6 +169,7 @@ export function buildTurnMap(data, turns = {}) {
  */
 export function statePayload(data, revision = 1, turns = {}) {
   const bots = data.listBots().map((bot) => botEntry(data, bot))
+  const mainBot = bots.find((bot) => bot.main === true) ?? bots[0] ?? null
   const rooms = data.listGroups()
     .filter((group) => !group.name.startsWith('dm-'))
     .map((group) => roomEntry(data, group))
@@ -181,8 +185,8 @@ export function statePayload(data, revision = 1, turns = {}) {
     revision,
     liveKey: `fx-${revision}`,
     workspaceId: null,
-    mainBotId: bots[0]?.id ?? null,
-    mainBotIds: [],
+    mainBotId: mainBot?.id ?? null,
+    mainBotIds: mainBot ? [mainBot.id] : [],
     bots,
     rooms,
     work: { bots: {}, rooms: roomWork, approvals, turns: turnMap },
@@ -386,7 +390,7 @@ function mentionTargets(members, text) {
  * The window-facing service. `run` is the same async reply generator the plain
  * page uses; `change` wakes anything that reads the roster revision.
  */
-export function createCompat({ data, run, onRevision = () => {}, approvals = null }) {
+export function createCompat({ data, run, onRevision = () => {}, approvals = null, workspaceDir = null }) {
   let revision = 1
   let idle = Promise.resolve()
   const listeners = new Set()
@@ -394,8 +398,17 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   const turnListeners = new Set()
   // Turn progress per group id (`dm-<bot>` for an own chat), in run order.
   // `bots` keeps every target until it answers; the first entry is the one
-  // whose turn it is. A failed bot stays one beat as phase 'error'.
+  // whose turn it is. A failed bot stays one beat as phase 'error'. A
+  // stopped bot stays as phase 'stopped'.
   const turns = new Map()
+  // One abort controller per (group, bot) with a turn running, so a stop
+  // call can end the model call for just that bot. `stoppedBots` remembers
+  // the names a stop gave during a group turn; the engine reads it before
+  // each bot starts, so a bot that has not run yet is skipped, not run.
+  const turnControllers = new Map()
+  const stoppedBots = new Set()
+
+  const botTurnKey = (group, bot) => `${group}:${bot}`
 
   const bump = () => {
     revision += 1
@@ -448,6 +461,10 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (phase === 'tool') {
       entry.phase = 'tool'
       entry.tool = typeof status.tool === 'string' && status.tool !== '' ? status.tool : null
+    } else if (phase === 'stopped') {
+      entry.phase = 'stopped'
+      entry.tool = null
+      current.phase = 'stopped'
     } else if (phase === 'error') {
       entry.phase = 'error'
       entry.tool = null
@@ -576,6 +593,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       changes.name = body.name.trim()
     }
     if (body.admin !== undefined) changes.adminBot = botNameOf(body.admin)
+    if (body.adminBot !== undefined) changes.adminBot = botNameOf(body.adminBot)
     if (Array.isArray(body.add)) changes.add = body.add.map(botNameOf).filter(Boolean)
     if (Array.isArray(body.remove)) changes.remove = body.remove.map(botNameOf).filter(Boolean)
     if (body.mode !== undefined) changes.replyMode = body.mode
@@ -589,11 +607,200 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     return roomEntry(data, group)
   }
 
+  // A turn is running in this group when its record is still in the map and
+  // has not finished. A finished record kept only for its error or stopped
+  // line is not working, so it never blocks a delete.
+  const hasRunningTurn = (group) => {
+    const current = turns.get(group)
+    return current !== undefined && current.phase !== 'done' && current.phase !== 'error' && current.phase !== 'stopped'
+  }
+
+  const pendingApprovalForBot = (bot) => data.pendingApprovals().some((row) => row.bot === bot)
+
+  function stopBotIn(group, bot) {
+    stoppedBots.add(botTurnKey(group, bot))
+    const controller = turnControllers.get(botTurnKey(group, bot))
+    if (controller) {
+      try { controller.abort(new Error('stopped by the user')) } catch { /* already closed */ }
+    }
+    // A stub `run` that reads no signal still ends when the turn record says
+    // stopped: mark the entry now, so the status line clears at once.
+    const current = turns.get(group)
+    if (current) {
+      const entry = current.bots.find((item) => item.botId === bot)
+      if (entry && entry.phase !== 'stopped') {
+        entry.phase = 'stopped'
+        entry.tool = null
+        current.phase = 'stopped'
+        noteProgress()
+      }
+    }
+    // A pending approval would hold the turn open after the abort. Denying
+    // it through the approvals service ends the wait the same way close
+    // does, and the row stays decided rather than waiting forever.
+    if (approvals) {
+      for (const row of data.pendingApprovals()) {
+        if (row.group === group && row.bot === bot) approvals.answer(row.id, false)
+      }
+    }
+  }
+
+  function stopEveryBot(group) {
+    const current = turns.get(group)
+    const names = current ? current.bots.map((entry) => entry.botId) : []
+    for (const bot of names) stopBotIn(group, bot)
+    return names.length
+  }
+
+  const visibleGroups = () => data.listGroups().filter((group) => !group.name.startsWith('dm-'))
+
+  function deleteBot(body) {
+    const id = botNameOf(body.id)
+    if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
+    const bot = data.getBot(id)
+    if (!bot) throw fail('bot/not-found', `no such bot "${id}"`)
+    const runningGroups = data.groupsForBot(id).filter((group) => hasRunningTurn(group))
+    if (runningGroups.length > 0) {
+      throw fail('bot/refused', `cannot delete ${id} while its turn is running in ${runningGroups.join(', ')}. Stop the turn first or wait for it to finish.`)
+    }
+    if (pendingApprovalForBot(id)) {
+      throw fail('bot/refused', `cannot delete ${id} while an approval is waiting for your answer. Allow or reject it first.`)
+    }
+    if (bot.main === true) {
+      const others = data.listBots().filter((row) => row.name !== id)
+      if (others.length > 0) data.setBotMain(others[0].name, true)
+    }
+    try { data.deleteBot(id) } catch (error) { throw storeError(error) }
+    turns.delete(dmGroupName(id))
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function duplicateBot(body) {
+    const id = botNameOf(body.id)
+    if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
+    if (!data.getBot(id)) throw fail('bot/not-found', `no such bot "${id}"`)
+    let copy
+    try { copy = data.duplicateBot(id) } catch (error) { throw storeError(error) }
+    bump()
+    emitFeed('roster', {})
+    return botEntry(data, copy)
+  }
+
+  function setMain(body) {
+    const id = botNameOf(body.id)
+    if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
+    if (!data.getBot(id)) throw fail('bot/not-found', `no such bot "${id}"`)
+    if (body.main === false) {
+      try { data.setBotMain(id, false) } catch (error) { throw storeError(error) }
+    } else {
+      try { data.setBotMain(id, true) } catch (error) { throw storeError(error) }
+    }
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function deleteRoom(body) {
+    const id = botNameOf(body.id)
+    if (id === '') throw fail('bot/invalid', 'room id must not be empty')
+    const group = data.getGroup(id)
+    if (!group) throw fail('bot/not-found', `no such group "${id}"`)
+    if (visibleGroups().length <= 1) {
+      throw fail('bot/refused', 'cannot delete the last group')
+    }
+    if (hasRunningTurn(id)) {
+      throw fail('bot/refused', `cannot delete ${id} while a turn is running in it. Stop the turn first or wait for it to finish.`)
+    }
+    try { data.deleteGroup(id) } catch (error) { throw storeError(error) }
+    turns.delete(id)
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function stopChat(body) {
+    const botId = botNameOf(body.botId ?? body.id)
+    if (botId === '') throw fail('bot/invalid', 'bot id must not be empty')
+    const bot = data.getBot(botId)
+    if (!bot) throw fail('bot/not-found', `no such bot "${botId}"`)
+    let stopped = 0
+    for (const group of data.groupsForBot(botId)) {
+      if (hasRunningTurn(group)) { stopBotIn(group, botId); stopped += 1 }
+    }
+    if (stopped === 0) {
+      const own = dmGroupName(botId)
+      if (hasRunningTurn(own)) { stopBotIn(own, botId); stopped += 1 }
+    }
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function stopMemberWork(body) {
+    const roomId = botNameOf(body.roomId ?? body.room ?? body.group)
+    const botId = botNameOf(body.botId ?? body.bot ?? body.id)
+    if (roomId === '' || botId === '') throw fail('bot/invalid', 'room id and bot id must be given')
+    if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
+    if (!data.isMember(roomId, botId)) throw fail('bot/not-found', `"${botId}" is not a member of "${roomId}"`)
+    if (hasRunningTurn(roomId)) stopBotIn(roomId, botId)
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function stopRoomWork(body) {
+    const roomId = botNameOf(body.roomId ?? body.room ?? body.group ?? body.id)
+    if (roomId === '') throw fail('bot/invalid', 'room id must not be empty')
+    if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
+    if (hasRunningTurn(roomId)) stopEveryBot(roomId)
+    bump()
+    emitFeed('roster', {})
+    return true
+  }
+
+  function changesCheck(body) {
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (!Number.isInteger(body.seq)) return false
+    const key = parseSessionKey(sessionId)
+    if (key === null) return false
+    const group = key.kind === 'dm' ? dmGroupName(key.name) : key.name
+    if (!data.getGroup(group)) return false
+    // fx-bot keeps no per-turn file snapshot, so there is no diff to prove
+    // against `seq`. What it does have is the workspace folder every bot
+    // writes to, plus the recorded tool calls. Answer true when that turn's
+    // rows still exist and the workspace holds files the turn touched.
+    const rows = data.toolCallsSince(group, null)
+    if (rows.length === 0) return false
+    const root = workspaceDir
+    if (typeof root !== 'string' || root === '') return false
+    const touched = new Set()
+    for (const row of rows) {
+      try {
+        const args = JSON.parse(row.args)
+        const path = args?.path ?? args?.file ?? args?.name
+        if (typeof path === 'string' && path !== '') touched.add(path)
+      } catch { /* a cut argument is not the whole path; the name still counts below */ }
+    }
+    if (touched.size === 0) return false
+    for (const path of touched) {
+      try {
+        if (statSync(join(root, path)).isFile()) return true
+      } catch { /* the file may have been removed; keep looking */ }
+    }
+    return false
+  }
+
   function startTurn({ group, bots, text, onReply = null, onComplete = null }) {
     const turnId = newTurnId()
     for (const bot of bots) data.appendMessage(group, `you:${bot}`, text, turnId)
     const groupRow = data.getGroup(group)
     const mode = groupRow?.replyMode ?? 'admin'
+    for (const bot of bots) {
+      turnControllers.set(botTurnKey(group, bot), new AbortController())
+      stoppedBots.delete(botTurnKey(group, bot))
+    }
     turns.set(group, {
       turnId,
       mode,
@@ -605,7 +812,13 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     const task = (async () => {
       const replied = new Set()
       try {
-        for await (const reply of run({ group, bots, message: text, turnId, onProgress: applyProgress })) {
+        const signalFor = (bot) => turnControllers.get(botTurnKey(group, bot))?.signal ?? null
+        const combine = bots.length === 1 ? signalFor(bots[0]) : null
+        for await (const reply of run({
+          group, bots, message: text, turnId, onProgress: applyProgress,
+          signal: combine,
+          stopBot: (bot) => stoppedBots.has(botTurnKey(group, bot)),
+        })) {
           replied.add(reply.bot)
           const current = turns.get(group)
           if (current && current.turnId === turnId) {
@@ -617,10 +830,10 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
               // progress instead of replacing it.
               const failedEntry = current.bots.find((entry) => entry.botId === reply.bot)
               if (failedEntry) {
-                failedEntry.phase = 'error'
+                failedEntry.phase = reply.stopped === true ? 'stopped' : 'error'
                 failedEntry.tool = null
               }
-              current.phase = 'error'
+              current.phase = reply.stopped === true ? 'stopped' : 'error'
               current.next = current.next.filter((bot) => bot !== reply.bot)
             } else {
               const done = current.bots.findIndex((entry) => entry.botId === reply.bot)
@@ -661,10 +874,13 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         let final = null
         const current = turns.get(group)
         if (current && current.turnId === turnId) {
-          const failed = current.phase === 'error' || current.bots.length > 0
+          const stopped = current.bots.some((entry) => entry.phase === 'stopped') || current.phase === 'stopped'
+          const failed = current.phase === 'error' || current.phase === 'stopped' || current.bots.length > 0
           if (failed) {
-            for (const entry of current.bots) entry.phase = 'error'
-            current.phase = 'error'
+            for (const entry of current.bots) {
+              if (entry.phase !== 'stopped') entry.phase = 'error'
+            }
+            current.phase = stopped && !current.bots.some((entry) => entry.phase === 'error') ? 'stopped' : 'error'
             current.next = []
           } else {
             current.phase = 'done'
@@ -674,6 +890,10 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
           if (!failed) turns.delete(group)
         }
         const unanswered = bots.filter((bot) => !replied.has(bot))
+        for (const bot of bots) {
+          turnControllers.delete(botTurnKey(group, bot))
+          stoppedBots.delete(botTurnKey(group, bot))
+        }
         bump()
         emitFeed('room', { roomId: group })
         noteProgress()
@@ -730,10 +950,24 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         if (!done) throw fail('bot/not-found', `no pending approval ${id}`)
         return true
       }
-      // The window's Stop button. fx-bot has no way to cancel a running turn, so this
-      // answers true and the turn runs to its end (docs/web-ui-status.md).
       case 'stop-chat':
-        return true
+        return stopChat(body)
+      case 'stop-member-work':
+        return stopMemberWork(body)
+      case 'stop-room-work':
+        return stopRoomWork(body)
+      case 'delete-bot':
+        return deleteBot(body)
+      case 'duplicate-bot': {
+        const copy = duplicateBot(body)
+        return copy
+      }
+      case 'set-main':
+        return setMain(body)
+      case 'delete-room':
+        return deleteRoom(body)
+      case 'changes-check':
+        return changesCheck(body)
       case 'create-bot': {
         const bot = createBot(body)
         bump()

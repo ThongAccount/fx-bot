@@ -79,6 +79,7 @@ function botRow(row) {
     name: row.name,
     instructions: row.instructions,
     model: row.model,
+    main: row.is_main === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -104,6 +105,7 @@ export function openData({ file }) {
       name TEXT PRIMARY KEY,
       instructions TEXT NOT NULL,
       model TEXT,
+      is_main INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -176,6 +178,13 @@ export function openData({ file }) {
     db.exec('ALTER TABLE messages ADD COLUMN turn_id TEXT')
   }
 
+  // Older databases have no main flag: add it in place, defaulting to not
+  // main. The list order in `state` picks a main bot again when none is set.
+  const botColumns = db.prepare('PRAGMA table_info(bots)').all()
+  if (!botColumns.some((column) => column.name === 'is_main')) {
+    db.exec('ALTER TABLE bots ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0')
+  }
+
   const readSession = db.prepare('SELECT session_id FROM sessions WHERE group_name = ? AND bot = ?')
   const writeSession = db.prepare(`
     INSERT INTO sessions (group_name, bot, session_id, created_at) VALUES (?, ?, ?, ?)
@@ -208,9 +217,11 @@ export function openData({ file }) {
     'SELECT name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND bot = ? ORDER BY id DESC LIMIT ?',
   )
 
-  const readBots = db.prepare('SELECT name, instructions, model, created_at, updated_at FROM bots ORDER BY name')
-  const readBot = db.prepare('SELECT name, instructions, model, created_at, updated_at FROM bots WHERE name = ?')
+  const readBots = db.prepare('SELECT name, instructions, model, is_main, created_at, updated_at FROM bots ORDER BY name')
+  const readBot = db.prepare('SELECT name, instructions, model, is_main, created_at, updated_at FROM bots WHERE name = ?')
   const insertBot = db.prepare('INSERT INTO bots (name, instructions, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+  const writeBotMain = db.prepare('UPDATE bots SET is_main = ? WHERE name = ?')
+  const clearBotMain = db.prepare('UPDATE bots SET is_main = 0 WHERE is_main = 1')
   const writeBot = db.prepare('UPDATE bots SET instructions = ?, model = ?, updated_at = ? WHERE name = ?')
   const renameBotRow = db.prepare('UPDATE bots SET name = ?, updated_at = ? WHERE name = ?')
   const renameBotAdmin = db.prepare('UPDATE groups SET admin_bot = ? WHERE admin_bot = ?')
@@ -240,6 +251,8 @@ export function openData({ file }) {
 
   const dropBot = db.prepare('DELETE FROM bots WHERE name = ?')
   const dropBotApprovals = db.prepare('DELETE FROM approvals WHERE bot = ?')
+  const dropBotToolCalls = db.prepare('DELETE FROM group_tool_calls WHERE bot = ?')
+  const dropBotMessages = db.prepare("DELETE FROM messages WHERE author = ? OR author = ?")
   const dropBotMembers = db.prepare('DELETE FROM group_members WHERE bot = ?')
   const dropBotSessions = db.prepare('DELETE FROM sessions WHERE bot = ?')
   const dropBotMemories = db.prepare('DELETE FROM memories WHERE bot = ?')
@@ -249,6 +262,7 @@ export function openData({ file }) {
 
   const dropGroup = db.prepare('DELETE FROM groups WHERE name = ?')
   const dropGroupApprovals = db.prepare('DELETE FROM approvals WHERE group_name = ?')
+  const dropGroupToolCalls = db.prepare('DELETE FROM group_tool_calls WHERE group_name = ?')
   const dropGroupMembers = db.prepare('DELETE FROM group_members WHERE group_name = ?')
   const dropGroupSessions = db.prepare('DELETE FROM sessions WHERE group_name = ?')
   const dropGroupMessages = db.prepare('DELETE FROM messages WHERE group_name = ?')
@@ -558,6 +572,39 @@ export function openData({ file }) {
       return readMember.get(group, bot) !== undefined
     },
 
+    /**
+     * Mark (or unmark) the bot the window shows as its main bot. Only one
+     * bot is main: setting one clears the others. The group's admin is a
+     * different thing; this flag is only the sidebar's default bot.
+     */
+    setBotMain(name, main = true) {
+      assertName(name, 'bot')
+      if (!readBot.get(name)) throw new Error(`no such bot "${name}"`)
+      const set = main === true
+      if (set) clearBotMain.run()
+      writeBotMain.run(set ? 1 : 0, name)
+      return data.getBot(name)
+    },
+
+    /**
+     * Copy a bot's name (with a `-copy` suffix, numbered when that is taken),
+     * instructions and model into a new bot. The copy has no group
+     * memberships, no notes and no sessions.
+     */
+    duplicateBot(name) {
+      assertName(name, 'bot')
+      const source = data.getBot(name)
+      if (!source) throw new Error(`no such bot "${name}"`)
+      let candidate = `${name}-copy`.slice(0, 32)
+      let n = 2
+      while (readBot.get(candidate)) {
+        const suffix = `-copy-${n}`
+        candidate = `${name.slice(0, 32 - suffix.length)}${suffix}`
+        n += 1
+      }
+      return data.createBot({ name: candidate, instructions: source.instructions, model: source.model })
+    },
+
     /** What a bot delete removes, so the REPL can print it first. */
     botFootprint(name) {
       assertName(name, 'bot')
@@ -576,6 +623,8 @@ export function openData({ file }) {
       dropBotSessions.run(name)
       dropBotMemories.run(name)
       dropBotApprovals.run(name)
+      dropBotToolCalls.run(name)
+      dropBotMessages.run(name, `you:${name}`)
       dropBot.run(name)
       return footprint
     },
@@ -598,6 +647,7 @@ export function openData({ file }) {
       dropGroupMembers.run(name)
       dropGroupSessions.run(name)
       dropGroupMessages.run(name)
+      dropGroupToolCalls.run(name)
       dropGroupMemories.run(name)
       dropGroupApprovals.run(name)
       dropGroup.run(name)

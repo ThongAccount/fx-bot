@@ -26,20 +26,35 @@ async function sessionIdFor(data, getAgent, group, bot) {
  * bot's turn fails. The web layer turns this into the status line under the
  * user's message; the REPL keeps printing its own `[tool ...]` lines.
  */
-export async function* askTurn({ data, getAgent, group, bots, message, turnId = newTurnId(), env = process.env, onProgress = null }) {
+export async function* askTurn({ data, getAgent, group, bots, message, turnId = newTurnId(), env = process.env, onProgress = null, signal = null, stopBot = null }) {
   for (const bot of bots) {
     const botRow = data.getBot(bot)
     const sessionId = await sessionIdFor(data, getAgent, group, bot)
     const options = sessionOptionsFor(botRow, group, env, turnId)
     const session = getAgent(bot).session(sessionId, options)
     const model = resolvedModel(botRow, env)
-    const turn = session.prompt(replyPrompt({ data, group, turnId, message }))
-    logEvent('turn_start', `session=${sessionId} messageId=${turn.messageId} bot=${bot} model=${model}`, {})
-    let text = ''
     const progress = (phase, tool = null) => {
       if (typeof onProgress !== 'function') return
       try { onProgress({ group, bot, turnId, phase, tool }) } catch { /* a closed surface */ }
     }
+    // A stopped bot ends the turn for that bot. `signal` aborts the whole
+    // turn (one bot's chat); `stopBot(bot)` says a compat stop named this
+    // bot, so a group turn can cut just this bot and go on with the next.
+    const stoppedHere = () => (signal?.aborted === true) || (typeof stopBot === 'function' && stopBot(bot) === true)
+    if (stoppedHere()) {
+      progress('error')
+      yield { bot, text: '', error: 'stopped', stopped: true }
+      continue
+    }
+    const controller = new AbortController()
+    const forward = () => { try { controller.abort(signal?.reason) } catch { /* already closed */ } }
+    if (signal) {
+      if (signal.aborted) controller.abort(signal.reason)
+      else signal.addEventListener('abort', forward, { once: true })
+    }
+    const turn = session.prompt(replyPrompt({ data, group, turnId, message }), { signal: controller.signal })
+    logEvent('turn_start', `session=${sessionId} messageId=${turn.messageId} bot=${bot} model=${model}`, {})
+    let text = ''
     progress('thinking')
     try {
       for await (const event of turn) {
@@ -55,6 +70,12 @@ export async function* askTurn({ data, getAgent, group, bots, message, turnId = 
       }
       const result = await turn.result
       logEvent('turn_end', `stopReason=${result.stopReason} bot=${bot} model=${model}`, {})
+      if (result.stopReason === 'cancelled' || stoppedHere()) {
+        logEvent('error', `message=stopped by the user bot=${bot}`, {})
+        progress('error')
+        yield { bot, text, error: 'stopped', stopped: true }
+        continue
+      }
       if (result.stopReason === 'error') {
         const detail = result.error?.message ?? 'unknown error'
         logEvent('error', `message=${detail}`, {})
@@ -68,7 +89,13 @@ export async function* askTurn({ data, getAgent, group, bots, message, turnId = 
       const detail = error?.message ?? String(error)
       logEvent('error', `thrown=${detail}`, {})
       progress('error')
-      yield { bot, text, error: detail }
+      if (stoppedHere() || error?.name === 'AbortError') {
+        yield { bot, text, error: 'stopped', stopped: true }
+      } else {
+        yield { bot, text, error: detail }
+      }
+    } finally {
+      if (signal) signal.removeEventListener('abort', forward)
     }
   }
 }

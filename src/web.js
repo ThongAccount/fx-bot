@@ -629,7 +629,7 @@ function ensureDist() {
 
 async function main() {
   ensureDist()
-  const [{ data, approvals, getAgent, closeAgents }, { askTurn }] = await Promise.all([
+  const [{ data, approvals, getAgent, closeAgents, workDir }, { askTurn }] = await Promise.all([
     import('./agents.js'),
     import('./engine.js'),
   ])
@@ -637,7 +637,7 @@ async function main() {
   // The window answers the ask: the turn waits on a click, and the feed pull
   // shows the card at once. `onChanged` is set by the compat layer below.
   approvals.setWait((approval) => approvals.waitForAnswer(approval))
-  const compat = createCompat({ data, run, approvals })
+  const compat = createCompat({ data, run, approvals, workspaceDir: workDir })
   const seen = new Map()
 
   // Start with the log already read, so unread counts mean "since this page opened".
