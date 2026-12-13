@@ -6,7 +6,7 @@ fx-bot serves the DS-Bot window at `/`. The window speaks one channel,
 Every other endpoint has no answer, because there is no DS Bot backend, no
 DeepSeek Harness session, no relay, no cloud account and no usage metering.
 
-**Of 34 controls, 14 work and 20 are dead. The 20 are removed.**
+**Of 36 controls, 16 work and 20 are dead. The 20 are removed.**
 
 ## Controls in the reachable window
 
@@ -33,9 +33,11 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Edit Bot / Group settings | bot panel | works | `update-bot` (name/model/instructions), `update-room` (name/members/admin/mode) |
 | New tab (browser, terminal, files) | bot panel | dead | `browser-*`, `terminal-*`, `workspace-*` |
 | Rename | bot panel | works | `update-bot`, `update-room` |
-| Bot label and notes | bot panel | dead | `update-bot` |
+| Bot label | bot panel | dead | `update-bot` |
+| Bot notes (read-only) | bot panel | works | `state.bots[].notes`, from the `memories` table |
 | Model picker | bot panel | dead | `bot-models`, `models` |
 | Permission row | bot panel | dead | `computer-permission`, `session-permissions` |
+| Tool approval (Allow once / Reject) | group header island, member rows, own-chat tail | works | `state.work.approvals`, `approval-answer` |
 | Working folder | bot panel | dead | `folder-*`, `workspace-*` |
 | Memory row and "Memory updated" notice | bot panel, header | dead | `memory-view` |
 | Usage block | bot panel | dead | no token counts |
@@ -62,6 +64,40 @@ entry (gear): the bot form edits name, model and instructions; the group form
 edits name, members (add/remove) and admin, and keeps the Who answers control.
 The group detail shows its members and the reply mode; the reply mode itself
 can be changed there (see below). Delete is not served and is not shown.
+
+## Tool approvals
+
+Before, a bot that called `write_file`, `manage_bot` (except `list`),
+`manage_group` (except `list`) or `remember` ran it at once: nothing in
+fx-bot asked, in the REPL or in the window. A file appeared and a note was
+saved with no yes in between.
+
+Now each of those calls waits before it runs. The ask is a row in the
+`approvals` table, so it survives a window reload with the same turn still
+waiting. The window draws it as its own approval card — which bot, which
+tool, and the arguments in short form (a file path with the content cut to
+a few hundred characters, a note's text, a bot or group action) — in the
+group header island and member rows, and in the bot's own-chat tail. Two
+buttons only: **Allow once** and **Reject**. There is no always-allow
+choice and no timeout that allows.
+
+Allow runs the tool exactly as before, with the same result shape and the
+same size caps. Reject returns a plain refusal as the tool result
+(`the user refused <tool>, so it did not run`), so the bot carries on and
+can tell the user it was refused; the tool never runs.
+
+The window and the REPL both answer the same pending row, whichever comes
+first; the other answer finds it already decided. In the REPL the ask
+prints on its own line and the next typed `yes` or `no` answers it. Closing
+the window does not hang the turn forever: pending asks stay in the store
+for the next start to show again, and a turn in the closing process is
+ended with a denial rather than left waiting. A bot cannot answer its own
+ask; only the window card and the REPL line decide it. With no one to ask
+(no waiter at all), the call is refused, never silently allowed.
+
+A bot's notes (`remember` stored) also show now, read-only, in the bot
+panel's Notes card: the bot's own notes and the ones shared with its
+groups, newest first. Editing notes in the window is still not served.
 
 ## The second layer, removed
 
