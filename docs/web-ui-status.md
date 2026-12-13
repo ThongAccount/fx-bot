@@ -30,7 +30,7 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Search this group | header | dead | `group-search` |
 | `New…` (wide and rail) | sidebar | works | `create-bot`, `create-room` (New chat) |
 | New chat / Create Bot / Create group chat | palette | works | `create-bot`, `create-room` |
-| Edit Bot / Group settings | bot panel | works | `update-bot` (name/model/instructions), `update-room` (name/members/admin) |
+| Edit Bot / Group settings | bot panel | works | `update-bot` (name/model/instructions), `update-room` (name/members/admin/mode) |
 | New tab (browser, terminal, files) | bot panel | dead | `browser-*`, `terminal-*`, `workspace-*` |
 | Rename | bot panel | works | `update-bot`, `update-room` |
 | Bot label and notes | bot panel | dead | `update-bot` |
@@ -86,8 +86,9 @@ button (Edit Bot / Group settings). The bot form is reduced to the fields
 fx-bot serves: name, model (text; empty follows `FX_MODEL`) and instructions.
 The group form carries name, members (add a bot, remove a bot) and admin,
 plus the unchanged **who answers** control — Admin, Everyone or Chain —
-posting `POST /api/groups/:name/mode` (`src/web.js`, validated against
-`admin`/`all`/`chain`). Every other field stays removed: label, avatar,
+saving on the same `update-room` path as the other group fields (its
+`mode` field), so the panel refreshes from the save answer. Every other
+field stays removed: label, avatar,
 notice, working folder, permission preset, approvals, chat background,
 schedule and delete.
 
@@ -129,10 +130,13 @@ After, the panel reads `room.mode` and shows **Admin** for `admin`, **Everyone**
 for `all`, and **Chain** for `chain` — the words the REPL prints. The store now
 persists `chain` as its own value (it was mapped to `all` on write), meaning
 every member in join order, each reading the earlier replies. The segmented
-control in group settings writes the same value through
-`POST /api/groups/:name/mode`. The plain routes `POST /api/bots`,
-`POST /api/bots/:name`, `POST /api/groups` and `POST /api/groups/:name` serve
-the same create/edit outside the window.
+control in group settings writes the same value through `update-room`, so
+the panel shows the new value at once, with no reload. The plain routes
+`POST /api/bots`, `POST /api/bots/:name`, `POST /api/groups`,
+`POST /api/groups/:name` and `POST /api/groups/:name/mode` serve the same
+create/edit outside the window and return the updated object; the window
+itself now saves through `update-room`/`update-bot` and pulls the roster
+back on the save answer.
 
 ## What was removed, commit by commit
 
