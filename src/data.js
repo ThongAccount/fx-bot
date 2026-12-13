@@ -152,7 +152,12 @@ export function openData({ file }) {
       author TEXT NOT NULL,
       text TEXT NOT NULL,
       turn_id TEXT,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      part INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS chat_parts (
+      group_name TEXT PRIMARY KEY,
+      part INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS messages_by_group ON messages (group_name, id);
     CREATE TABLE IF NOT EXISTS group_tool_calls (
@@ -229,7 +234,8 @@ export function openData({ file }) {
       scope TEXT NOT NULL,
       text TEXT NOT NULL,
       by_name TEXT NOT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      undone INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS memory_changes_by_bot ON memory_changes (bot, id);
     CREATE INDEX IF NOT EXISTS memory_changes_by_group ON memory_changes (group_name, id);
@@ -249,6 +255,16 @@ export function openData({ file }) {
     db.exec('ALTER TABLE bots ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0')
   }
 
+  // Older databases have no part number on messages: add it in place.
+  const messageColumnsAll = db.prepare('PRAGMA table_info(messages)').all()
+  if (!messageColumnsAll.some((column) => column.name === 'part')) {
+    db.exec('ALTER TABLE messages ADD COLUMN part INTEGER NOT NULL DEFAULT 0')
+  }
+  const changeColumns = db.prepare('PRAGMA table_info(memory_changes)').all()
+  if (!changeColumns.some((column) => column.name === 'undone')) {
+    db.exec('ALTER TABLE memory_changes ADD COLUMN undone INTEGER NOT NULL DEFAULT 0')
+  }
+
   // Older databases have no pin flag on notes: add it in place.
   const memoryColumns = db.prepare('PRAGMA table_info(memories)').all()
   if (!memoryColumns.some((column) => column.name === 'pinned')) {
@@ -262,12 +278,25 @@ export function openData({ file }) {
       session_id = excluded.session_id,
       created_at = excluded.created_at
   `)
-  const insertMessage = db.prepare('INSERT INTO messages (group_name, author, text, turn_id, created_at) VALUES (?, ?, ?, ?, ?)')
+  const insertMessage = db.prepare('INSERT INTO messages (group_name, author, text, turn_id, created_at, part) VALUES (?, ?, ?, ?, ?, ?)')
+  const readChatPart = db.prepare('SELECT part FROM chat_parts WHERE group_name = ?')
+  const writeChatPart = db.prepare(
+    'INSERT INTO chat_parts (group_name, part) VALUES (?, ?) ON CONFLICT (group_name) DO UPDATE SET part = excluded.part',
+  )
+  const readMaxMessagePart = db.prepare('SELECT COALESCE(MAX(part), 0) AS n FROM messages WHERE group_name = ?')
+  const dropMessageById = db.prepare('DELETE FROM messages WHERE id = ?')
+  const readNewestMemoryChange = db.prepare(
+    'SELECT id, bot, group_name, note_id, op, scope, text FROM memory_changes WHERE bot = ? AND undone = 0 ORDER BY id DESC LIMIT 1',
+  )
+  const readNewestGroupMemoryChange = db.prepare(
+    'SELECT id, bot, group_name, note_id, op, scope, text FROM memory_changes WHERE group_name = ? AND undone = 0 ORDER BY id DESC LIMIT 1',
+  )
+  const markMemoryChangeUndone = db.prepare('UPDATE memory_changes SET undone = 1 WHERE id = ?')
   const readMessages = db.prepare(
-    'SELECT author, text, turn_id, created_at FROM messages WHERE group_name = ? ORDER BY id DESC LIMIT ?',
+    'SELECT id, author, text, turn_id, created_at, part FROM messages WHERE group_name = ? ORDER BY id DESC LIMIT ?',
   )
   const readMessagePage = db.prepare(
-    'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
+    'SELECT id, author, text, turn_id, created_at, part FROM messages WHERE group_name = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
   )
   const countMessagesAfter = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ? AND id > ?')
   const readToolCallsSince = db.prepare(
@@ -299,6 +328,7 @@ export function openData({ file }) {
   const renameBotSessions = db.prepare('UPDATE sessions SET bot = ? WHERE bot = ?')
   const renameBotMemories = db.prepare('UPDATE memories SET bot = ? WHERE bot = ?')
   const renameBotMemoryChanges = db.prepare('UPDATE memory_changes SET bot = ? WHERE bot = ?')
+  const dropChatPart = db.prepare('DELETE FROM chat_parts WHERE group_name = ?')
   const renameBotToolCalls = db.prepare('UPDATE group_tool_calls SET bot = ? WHERE bot = ?')
   const renameBotApprovals = db.prepare('UPDATE approvals SET bot = ? WHERE bot = ?')
   const renameBotSchedules = db.prepare('UPDATE schedules SET bot = ? WHERE bot = ?')
@@ -371,12 +401,13 @@ export function openData({ file }) {
     'INSERT INTO memory_changes (bot, group_name, note_id, op, scope, text, by_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   )
   const readMemoryChanges = db.prepare(
-    'SELECT id, bot, group_name, note_id, op, scope, text, by_name, created_at FROM memory_changes WHERE bot = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
+    'SELECT id, bot, group_name, note_id, op, scope, text, by_name, created_at, undone FROM memory_changes WHERE bot = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
   )
   const readGroupMemoryChanges = db.prepare(
-    'SELECT id, bot, group_name, note_id, op, scope, text, by_name, created_at FROM memory_changes WHERE group_name = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
+    'SELECT id, bot, group_name, note_id, op, scope, text, by_name, created_at, undone FROM memory_changes WHERE group_name = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
   )
-  const readMessageById = db.prepare('SELECT id, group_name, author, text, turn_id, created_at FROM messages WHERE id = ?')
+  const readMessageById = db.prepare('SELECT id, group_name, author, text, turn_id, created_at, part FROM messages WHERE id = ?')
+  const readMessageByIdOnly = readMessageById
   const countTurnsForMessage = db.prepare(
     'SELECT COUNT(DISTINCT turn_id) AS n FROM messages WHERE group_name = ? AND turn_id IS NOT NULL AND id <= ?',
   )
@@ -447,10 +478,10 @@ export function openData({ file }) {
     'SELECT id, bot, group_name, text, tags, pinned, created_at FROM memories WHERE bot = ? AND group_name = ? ORDER BY id DESC LIMIT ?',
   )
   const readTurnRows = db.prepare(
-    'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND turn_id = ? ORDER BY id',
+    'SELECT id, author, text, turn_id, created_at, part FROM messages WHERE group_name = ? AND turn_id = ? ORDER BY id',
   )
   const readMessageRange = db.prepare(
-    'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND id >= ? AND (? IS NULL OR id <= ?) ORDER BY id',
+    'SELECT id, author, text, turn_id, created_at, part FROM messages WHERE group_name = ? AND id >= ? AND (? IS NULL OR id <= ?) ORDER BY id',
   )
   const readFirstMessage = db.prepare('SELECT created_at FROM messages WHERE group_name = ? ORDER BY id ASC LIMIT 1')
   const countBotTurns = db.prepare(`
@@ -504,8 +535,33 @@ export function openData({ file }) {
       if (typeof author !== 'string' || author === '') throw new Error('author must be a non-empty string')
       if (typeof text !== 'string' || text.trim() === '') throw new Error('text must be a non-empty string')
       const createdAt = stamp()
-      insertMessage.run(group, author, text, turnId ?? null, createdAt)
-      return { group, author, text, turnId: turnId ?? null, createdAt }
+      const part = data.currentPart(group)
+      insertMessage.run(group, author, text, turnId ?? null, createdAt, part)
+      return { group, author, text, turnId: turnId ?? null, createdAt, part }
+    },
+
+    /** The current conversation part for a group (0 until one is started). */
+    currentPart(group) {
+      assertName(group, 'group')
+      const row = readChatPart.get(group)
+      if (row) return Math.trunc(row.part)
+      return Math.trunc(readMaxMessagePart.get(group).n) || 0
+    },
+
+    /** Start the next part for a group. Old rows stay, with their part. */
+    startNewPart(group) {
+      assertName(group, 'group')
+      const part = data.currentPart(group) + 1
+      writeChatPart.run(group, part)
+      return part
+    },
+
+    /** Delete one message row by id. The deleted row comes back, or null. */
+    deleteMessage(id) {
+      const row = readMessageById.get(Number(id))
+      if (!row) return null
+      dropMessageById.run(row.id)
+      return { id: row.id, group: row.group_name, author: row.author, text: row.text, turnId: row.turn_id, createdAt: row.created_at, part: row.part ?? 0 }
     },
 
     /** The bot replies of one turn, oldest first, without the user rows. */
@@ -554,17 +610,23 @@ export function openData({ file }) {
      * One page of the group log, oldest first. `before` is a message id: only
      * older rows come back. The web UI reads the log through this.
      */
-    messageRows(group, { before = null, limit = 50 } = {}) {
+    messageRows(group, { before = null, limit = 50, part = null } = {}) {
       assertName(group, 'group')
       const n = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 200)
       const cursor =
         before === null || before === undefined || before === '' ? null : Math.trunc(Number(before))
-      return readMessagePage.all(group, cursor, cursor, n).reverse().map((row) => ({
+      const allParts = part === 'all'
+      const wanted = part === null || part === undefined || part === '' || part === 'current'
+        ? data.currentPart(group)
+        : Math.trunc(Number(part))
+      const rows = readMessagePage.all(group, cursor, cursor, 200)
+      return rows.filter((row) => allParts || (row.part ?? 0) === wanted).slice(0, n).reverse().map((row) => ({
         id: row.id,
         author: row.author,
         text: row.text,
         turnId: row.turn_id,
         createdAt: row.created_at,
+        part: row.part ?? 0,
       }))
     },
 
@@ -820,6 +882,7 @@ export function openData({ file }) {
       dropBotMemoryChanges.run(name)
       dropBotApprovals.run(name)
       dropBotToolCalls.run(name)
+      dropChatPart.run(`dm-${name}`)
       dropBotMessages.run(name, `you:${name}`)
       dropBotSchedules.run(name)
       dropBotPermissions.run('bot', name)
@@ -846,6 +909,7 @@ export function openData({ file }) {
       dropGroupSessions.run(name)
       dropGroupMessages.run(name)
       dropGroupToolCalls.run(name)
+      dropChatPart.run(name)
       dropGroupMemories.run(name)
       dropGroupMemoryChanges.run(name)
       dropGroupTasks.run(name)
@@ -954,7 +1018,7 @@ export function openData({ file }) {
       author: row.author,
       text: row.text,
       turnId: row.turn_id,
-      createdAt: row.created_at,
+      createdAt: row.created_at, part: row.part ?? 0,
     }))
   },
 
@@ -974,7 +1038,7 @@ export function openData({ file }) {
       author: row.author,
       text: row.text,
       turnId: row.turn_id,
-      createdAt: row.created_at,
+      createdAt: row.created_at, part: row.part ?? 0,
     }))
   },
 
@@ -1006,7 +1070,7 @@ export function openData({ file }) {
   /** One message row by id, or null. */
   messageById(id) {
     const row = readMessageById.get(Number(id))
-    return row ? { id: row.id, group: row.group_name, author: row.author, text: row.text, turnId: row.turn_id, createdAt: row.created_at } : null
+    return row ? { id: row.id, group: row.group_name, author: row.author, text: row.text, turnId: row.turn_id, createdAt: row.created_at, part: row.part ?? 0 } : null
   },
 
   /** How many distinct turns a group had up to and including one message. */
@@ -1059,7 +1123,35 @@ export function openData({ file }) {
       text: row.text,
       by: row.by_name,
       createdAt: row.created_at,
+      undone: row.undone === 1,
     }))
+  },
+
+  /**
+   * Undo the newest not-yet-undone change for a bot (or group). A removed
+   * note is re-added; an added note is removed. Returns a summary, or null
+   * when there is nothing to undo. Careful: re-adding a forgotten note
+   * goes through addMemory, which writes its own `add` row; the caller
+   * marks only the original change undone, so the pair cancel in the log.
+   */
+  undoMemoryChange({ bot, group = null } = {}) {
+    let row
+    if (group !== null && group !== undefined) {
+      assertName(group, 'group')
+      row = readNewestGroupMemoryChange.get(group)
+    } else {
+      assertName(bot, 'bot')
+      row = readNewestMemoryChange.get(bot)
+    }
+    if (!row) return null
+    let note = null
+    if (row.op === 'remove') {
+      note = data.addMemory({ bot: row.bot, group: row.group_name, text: row.text })
+    } else if (row.op === 'add') {
+      note = data.deleteMemory(row.note_id)
+    }
+    markMemoryChangeUndone.run(row.id)
+    return { changeId: row.id, op: row.op, note, undone: true }
   },
 
   /**
