@@ -1,5 +1,5 @@
 // The user's own team commands: :add, :remove, :mode, :admin, :dupbot,
-// :rmbot, :rmgroup.
+// :rmbot, :rmgroup, :schedules.
 //
 // They act as the user, not as a bot, so they skip the bot-admin rule that
 // manage_group enforces. Each function returns one line to print: either what
@@ -71,6 +71,17 @@ export function duplicateBot(data, botName) {
   if (!source) return `no such bot "${botName}"`
   const copy = data.duplicateBot(source.name)
   return `duplicated bot ${source.name} as ${copy.name} (no groups, no notes)`
+}
+
+export function listSchedules(data) {
+  const rows = data.listSchedules()
+  if (rows.length === 0) return 'no schedules'
+  const lines = rows.map((row) => {
+    const who = row.bot ?? `group ${row.group}`
+    return `${row.id} ${who} ${row.title} ${row.kind} ${row.timing} ${row.enabled ? 'enabled' : 'paused'}`
+  })
+  lines.push('schedules are stored only; nothing fires them yet')
+  return lines.join('\n')
 }
 
 /** A bot that leads a group would leave it without an admin, so that is refused. */

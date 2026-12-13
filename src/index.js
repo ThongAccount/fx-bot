@@ -6,7 +6,7 @@ import { approvalText } from './approvals.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { defaultInstructions } from './data.js'
-import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, removeMember, setAdmin, setMode } from './manage.js'
+import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listSchedules, removeMember, setAdmin, setMode } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
 import { replyPrompt, runTurn } from './turn.js'
@@ -48,6 +48,7 @@ function usage() {
   out('  :admin <group> <bot>      make a member the group admin')
   out('  :rmbot <bot>              delete a bot, after yes')
   out('  :rmgroup <group>          delete a group, after yes')
+  out('  :schedules                list stored schedules (nothing fires them yet)')
   out('  :quit                     leave')
   out('  <text>                    send to the last group and bot')
 }
@@ -456,6 +457,9 @@ async function handle(line) {
       askDelete(deleteGroupPlan(data, group))
       break
     }
+    case ':schedules':
+      out(listSchedules(data))
+      break
     case ':help':
       usage()
       break
