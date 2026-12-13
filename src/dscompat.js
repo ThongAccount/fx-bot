@@ -100,6 +100,11 @@ function botEntry(data, bot) {
     unread: 0,
     lastAt: row ? ms(row.createdAt) : 0,
     preview: row ? previewOf(row.text) : '',
+    capabilities: [],
+    packs: [],
+    permissions: data.permissionsForBot(bot.name).map((rule) => ({
+      scope: rule.scope, group: rule.group, bot: rule.bot, tool: rule.tool, effect: rule.effect,
+    })),
   }
 }
 
@@ -122,6 +127,9 @@ function roomEntry(data, group) {
     unread: 0,
     lastAt: last ? ms(last.createdAt) : 0,
     preview: last ? previewOf(last.text) : '',
+    permissions: data.permissionsForGroup(group.name).filter((rule) => rule.scope === 'group').map((rule) => ({
+      scope: rule.scope, group: rule.group, bot: rule.bot, tool: rule.tool, effect: rule.effect,
+    })),
   }
 }
 
@@ -193,6 +201,9 @@ export function statePayload(data, revision = 1, turns = {}) {
     bots,
     rooms,
     work: { bots: {}, rooms: roomWork, approvals, turns: turnMap },
+    permissions: data.listPermissions().map((rule) => ({
+      scope: rule.scope, group: rule.group, bot: rule.bot, tool: rule.tool, effect: rule.effect, createdAt: rule.createdAt,
+    })),
     turns: turnMap,
     agents: [],
     sections: [],
@@ -504,6 +515,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   const bump = () => {
     revision += 1
     onRevision(revision)
+  }
+
+  const bumpRoster = () => {
+    bump()
+    emitFeed('roster', {})
   }
 
   const emitFeed = (event, payload) => {
@@ -1373,12 +1389,17 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       case 'approval-answer': {
         const id = Number(body.id)
         const choice = botNameOf(body.choice)
-        if (!Number.isInteger(id) || (choice !== 'allow' && choice !== 'reject')) {
+        if (!Number.isInteger(id) || (choice !== 'allow' && choice !== 'reject' && choice !== 'always')) {
           throw fail('bot/invalid', 'approval and choice must be given')
         }
         if (!approvals) throw fail('bot/not-found', 'no approval is waiting')
-        const done = approvals.answer(id, choice === 'allow')
+        // 'always' is the card's third button: answer as allow and write a
+        // bot rule (scope bot, this tool, this group) for future calls.
+        const done = choice === 'always'
+          ? approvals.answerAlways(id)
+          : approvals.answer(id, choice === 'allow')
         if (!done) throw fail('bot/not-found', `no pending approval ${id}`)
+        if (choice === 'always') bumpRoster()
         return true
       }
       case 'stop-chat':
@@ -1452,6 +1473,105 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return memoryView(body)
       case 'memory-ask':
         return memoryAsk(body)
+      case 'capability-save': {
+        const name = botNameOf(body.name)
+        const tool = botNameOf(body.tool) || botNameOf(body.name)
+        if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
+        const effect = botNameOf(body.effect)
+        if (effect !== '' && effect !== 'ask' && effect !== 'allow' && effect !== 'deny') {
+          throw fail('bot/invalid', 'effect must be ask, allow or deny')
+        }
+        const effectValue = effect === '' ? 'allow' : effect
+        // body.group names the group the rule belongs to; a rule with no
+        // group falls back to every group the bot is in, else its dm group.
+        const botId = botNameOf(body.botId ?? body.bot)
+        const groupName = botNameOf(body.group)
+        const groups = groupName !== ''
+          ? [groupName]
+          : botId !== ''
+            ? (data.groupsForBot(botId).length > 0 ? data.groupsForBot(botId) : [dmGroupName(botId)])
+            : data.listGroups().filter((group) => !group.name.startsWith('dm-')).map((group) => group.name)
+        if (groups.length === 0) throw fail('bot/not-found', 'no group to save the capability in')
+        for (const group of groups) {
+          if (!data.getGroup(group)) throw fail('bot/not-found', `no such group "${group}"`)
+          try {
+            data.setPermission({ scope: 'group', group, tool, effect: effectValue })
+          } catch (error) { throw storeError(error) }
+        }
+        bumpRoster()
+        return true
+      }
+      case 'capability-delete': {
+        const name = botNameOf(body.name)
+        const tool = botNameOf(body.tool) || name
+        if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
+        const groupName = botNameOf(body.group)
+        const scope = botNameOf(body.scope)
+        let removed = false
+        try {
+          if (groupName !== '' && scope === 'bot') {
+            removed = data.deletePermission({ scope: 'bot', group: groupName, bot: botNameOf(body.botId ?? body.bot), tool })
+          } else if (groupName !== '') {
+            removed = data.deletePermission({ scope: 'group', group: groupName, tool })
+          } else {
+            for (const rule of data.listPermissions()) {
+              if (rule.tool === tool || (tool === '' && rule.tool === '')) {
+                if (data.deletePermission({ scope: rule.scope, group: rule.group, bot: rule.bot, tool: rule.tool })) removed = true
+              }
+            }
+          }
+        } catch (error) { throw storeError(error) }
+        bumpRoster()
+        return removed
+      }
+      case 'capability-approve': {
+        const name = botNameOf(body.name)
+        const tool = botNameOf(body.tool) || name
+        if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
+        const groupName = botNameOf(body.group)
+        const groups = groupName !== ''
+          ? [groupName]
+          : data.listGroups().filter((group) => !group.name.startsWith('dm-')).map((group) => group.name)
+        if (groups.length === 0) throw fail('bot/not-found', 'no group to approve the capability in')
+        for (const group of groups) {
+          if (!data.getGroup(group)) throw fail('bot/not-found', `no such group "${group}"`)
+          try {
+            data.setPermission({ scope: 'group', group, tool, effect: 'allow' })
+          } catch (error) { throw storeError(error) }
+        }
+        bumpRoster()
+        return true
+      }
+      case 'bot-capability': {
+        const botId = botNameOf(body.botId ?? body.bot)
+        if (botId === '') throw fail('bot/invalid', 'bot id must not be empty')
+        if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+        const name = botNameOf(body.name)
+        const tool = botNameOf(body.tool) || name
+        if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
+        const mode = botNameOf(body.mode) || 'always'
+        const attached = body.attached === true
+        const groupName = botNameOf(body.group)
+        const groups = groupName !== ''
+          ? [groupName]
+          : (data.groupsForBot(botId).length > 0 ? data.groupsForBot(botId) : [dmGroupName(botId)])
+        // attached + always/on: allow. catalog: ask (loaded on demand, so
+        // it still asks). off / detached: ask, the default - the caller
+        // shows 'off' but no rule is written, so pre-existing rules stay.
+        let effect = null
+        if (attached && (mode === 'always' || mode === 'on')) effect = 'allow'
+        else if (attached && mode === 'catalog') effect = 'ask'
+        for (const group of groups) {
+          if (!data.getGroup(group)) throw fail('bot/not-found', `no such group "${group}"`)
+          if (effect === 'allow' || effect === 'ask') {
+            try {
+              data.setPermission({ scope: 'bot', group, bot: botId, tool, effect })
+            } catch (error) { throw storeError(error) }
+          }
+        }
+        bumpRoster()
+        return true
+      }
       default:
         throw fail('bot/not-found', `fx-bot does not serve "${endpoint}" yet`)
     }
