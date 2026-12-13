@@ -403,6 +403,68 @@ the default stays `ask`, the old behaviour.
   `capabilityStatuses` connection states. Group-level Always from the card
   (see above) is set here instead.
 
+## Session pages, staging, exchange, memory writes, wave 4
+
+- **`session-page`** serves two shapes the frontend already sends. The
+  session transcript (`web/app/ui/src/session-chat.js`) sends `{sessionId,
+  beforeSeq, throughSeq, maxMessages (40)}` and reads `records[].event`
+  with `hasMore`; fx-bot builds the same turn events `sessionEvents`
+  builds for the live follow, paged by message id the way `earlier` is,
+  so `seq` is page-local and turn numbers are the real turn count from
+  the store. The bot activity dialog (`group-activity.js`) sends
+  `{groupActivity: {roomId, botId, since, switching, handle}}` and reads
+  `status`, `startedAt`, `finishedAt`, `step`, `truncated`, `canStop`,
+  `trigger`, `goal`, `recentError`, `approvalIds`, `rows[]` (`seq, kind,
+  name, status, step, text`) and `handle`. Rows come from the group's
+  message rows and tool calls for that bot, newest 40. `trigger` and
+  `goal` stay null (fx-bot stores no assignment text), and `handle` is
+  echoed back unchanged.
+- **`stage-file` {name, data, mediaType?}** and **`stage-image`
+  {mediaType, data, name?}** take base64 `data` (the composer's fallback
+  path in `composer-area.js`) and copy it into the bot workspace under
+  `uploads/` with a safe stored name. They return `{id, name, size,
+  mediaType, path}` where `id` is the `uploads/…` path the composer
+  then sends. Image types are jpeg/png/webp/gif only. The cap is 16 MiB
+  per file (the frontend fallback); `state` now also carries
+  `imageLimits` (16 MiB files, 64 MiB batch, 10 images) so the composer
+  reads the same numbers. Oversized or wrong-type files are refused
+  with a plain sentence. `send` accepts the staged ids in `images` /
+  `files`: an id that is not on disk is refused, and attachments reach
+  the message store only as staged files — the log row keeps the text,
+  and a file with no text uses the stored file names as its text.
+  The upload route (`POST /api/bot/upload`, `actions.uploadAttachment`)
+  is still not served; the composer falls back to these endpoints.
+- **`exchange` {a, b}** is a second view of the group log: rows by
+  either bot in groups both belong to, oldest first, `{id, from, to,
+  text, length, time, role: 'reply', roomId}`, text cut at 4000 chars
+  with `length` the whole length. **`exchange-text` {id, a?, b?}**
+  returns `{text, whole: true, length}` for one row, or `undefined`
+  when the row is gone or not by either bot. No second copy is stored.
+- **`memory-forget`, `memory-pin`, `memory-history`** are the write
+  side of the memory panel. Forget deletes the note row the panel
+  picked (by subject, scope and text, the way the panel sends it) and
+  returns the fresh `memory-view`. Pin sets the new `pinned` column on
+  `memories`; `memory-view` reads it back. History pages the new
+  `memory_changes` table (`bot, group_name, note_id, op, scope, text,
+  by_name, created_at`) as `{rows: [{id, op, scope, text, by, time,
+  restored: false, noteId, bot, group}], more}`, newest first, with
+  `before` as the change-id cursor. Every add and forget writes a
+  change row (`add` by the bot, `remove` by `user`); pin flips are not
+  logged, and undo (`memory-restore`) stays refused. The other
+  `memory-*` endpoints stay refused.
+- **`workspace-changes` {sessionId, seq, index?}** serves the change
+  review pane honestly from the bot workspace. Without `index` it
+  returns `{sessionId, seq, turn, total, added: 0, deleted: 0, files:
+  [{index, path, display, added: 0, deleted: 0, binary, oversized,
+  exists, size}]}` for the files the message's turn wrote with
+  `write_file` and that still exist. With `index` it returns the one
+  file as `{kind: 'text', path, before: false, after: true, coarse:
+  true, truncated: false, hunks}` where the hunk is a whole-file
+  addition (fx-bot keeps no before-image, so there is no line diff),
+  or `{kind: 'binary'}` / `{kind: 'oversized'}` / `{kind: 'missing'}`.
+  No git diff and no invented hunks: `added`/`deleted` counts stay 0
+  because there is no before text to count against.
+
 Apache headers of the files that stay are untouched, and the NOTICE is intact.
 
 ## Kept, and why
