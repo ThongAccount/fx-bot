@@ -99,6 +99,38 @@ A bot's notes (`remember` stored) also show now, read-only, in the bot
 panel's Notes card: the bot's own notes and the ones shared with its
 groups, newest first. Editing notes in the window is still not served.
 
+## Bot status under a just-sent message
+
+Under the message the user just sent, the window used to print a bare
+"Sending…" line while no reply had arrived. The message is already stored
+and the turn is already running at that point, so it said nothing, and it
+stayed until the whole turn finished.
+
+Now the line says which bot is working and what it is doing, in the same
+pending-meta style as before: "<bot> is thinking" while the model runs,
+"<bot> is using <tool>" while a tool call runs, and "<bot> is waiting for
+your approval" while the bot waits on an approval card. When that bot's
+reply arrives the line goes away and the reply takes its place. In
+**all** mode every bot still to answer gets a line; in **chain** mode only
+the bot whose turn it is, with a short "and N more follow" hint. A bot
+whose turn fails (or a run that stops early) leaves a plain "<bot> could
+not finish" line instead of a hanging status; the next send to the group
+replaces it. The reconnecting case, where no turn record exists yet,
+still shows "Waiting to confirm…".
+
+The status comes from the turn lifecycle that already existed, not from a
+timer or a fake typing indicator. `askTurn` reports progress
+(`onProgress`: thinking / tool with its name / error), the compat layer
+keeps one record per group (`turns`, keyed by group or by `dm-<bot>` for
+an own chat) in `state` — top-level and inside `work`, both additive, so
+an older window ignores it — and bumps the revision on every change so
+the window pulls the new record at once. A pending approval marks its
+bot `waiting` in that record. The plain page at `/simple` runs through
+the same compat turn, so it hears the same states as additive `status`
+SSE events beside the `reply`/`done` events it always got, and shows the
+same words; its stream still ends with `done`, exactly once. The REPL is
+unchanged: it prints its own `[tool …]` lines and the approval ask.
+
 ## The second layer, removed
 
 A second audit found dead controls that still rendered and still could not be
