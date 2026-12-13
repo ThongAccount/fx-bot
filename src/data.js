@@ -209,6 +209,17 @@ export function openData({ file }) {
       enabled INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS tool_permissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      group_name TEXT NOT NULL,
+      bot_name TEXT NOT NULL DEFAULT '',
+      tool TEXT NOT NULL DEFAULT '',
+      effect TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (scope, group_name, bot_name, tool)
+    );
+    CREATE INDEX IF NOT EXISTS tool_permissions_by_group ON tool_permissions (group_name, scope, bot_name, tool);
   `)
 
   // An older database has messages without turn_id. Add it in place, and leave
@@ -271,6 +282,7 @@ export function openData({ file }) {
   const renameBotToolCalls = db.prepare('UPDATE group_tool_calls SET bot = ? WHERE bot = ?')
   const renameBotApprovals = db.prepare('UPDATE approvals SET bot = ? WHERE bot = ?')
   const renameBotSchedules = db.prepare('UPDATE schedules SET bot = ? WHERE bot = ?')
+  const renameBotPermissions = db.prepare('UPDATE tool_permissions SET bot_name = ? WHERE scope = ? AND bot_name = ?')
   const renameBotMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
   const renameBotUserMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
 
@@ -288,6 +300,7 @@ export function openData({ file }) {
   const renameGroupMemories = db.prepare('UPDATE memories SET group_name = ? WHERE group_name = ?')
   const renameGroupTasks = db.prepare('UPDATE group_tasks SET group_name = ? WHERE group_name = ?')
   const renameGroupSchedules = db.prepare('UPDATE schedules SET group_name = ? WHERE group_name = ?')
+  const renameGroupPermissions = db.prepare('UPDATE tool_permissions SET group_name = ? WHERE group_name = ?')
 
   const insertMember = db.prepare('INSERT OR IGNORE INTO group_members (group_name, bot, joined_at) VALUES (?, ?, ?)')
   const deleteMember = db.prepare('DELETE FROM group_members WHERE group_name = ? AND bot = ?')
@@ -300,6 +313,7 @@ export function openData({ file }) {
   const dropBotSessions = db.prepare('DELETE FROM sessions WHERE bot = ?')
   const dropBotMemories = db.prepare('DELETE FROM memories WHERE bot = ?')
   const dropBotSchedules = db.prepare('DELETE FROM schedules WHERE bot = ?')
+  const dropBotPermissions = db.prepare('DELETE FROM tool_permissions WHERE scope = ? AND bot_name = ?')
   const countBotGroups = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE bot = ?')
   const countBotSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE bot = ?')
   const countBotMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE bot = ?')
@@ -313,6 +327,7 @@ export function openData({ file }) {
   const dropGroupMemories = db.prepare('DELETE FROM memories WHERE group_name = ?')
   const dropGroupTasks = db.prepare('DELETE FROM group_tasks WHERE group_name = ?')
   const dropGroupSchedules = db.prepare('DELETE FROM schedules WHERE group_name = ?')
+  const dropGroupPermissions = db.prepare('DELETE FROM tool_permissions WHERE group_name = ?')
   const countGroupMembers = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE group_name = ?')
   const countGroupSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE group_name = ?')
   const countGroupMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ?')
@@ -352,6 +367,18 @@ export function openData({ file }) {
   const readSchedule = db.prepare('SELECT id, bot, group_name, title, prompt, script, mode, kind, timing, enabled, created_at FROM schedules WHERE id = ?')
   const dropSchedule = db.prepare('DELETE FROM schedules WHERE id = ?')
   const writeScheduleEnabled = db.prepare('UPDATE schedules SET enabled = ? WHERE id = ?')
+
+  const upsertPermission = db.prepare(`
+    INSERT INTO tool_permissions (scope, group_name, bot_name, tool, effect, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT (scope, group_name, bot_name, tool) DO UPDATE SET
+      effect = excluded.effect,
+      created_at = excluded.created_at
+  `)
+  const readPermissions = db.prepare('SELECT id, scope, group_name, bot_name, tool, effect, created_at FROM tool_permissions ORDER BY group_name, scope, bot_name, tool')
+  const readPermissionsForGroup = db.prepare('SELECT id, scope, group_name, bot_name, tool, effect, created_at FROM tool_permissions WHERE group_name = ? ORDER BY scope, bot_name, tool')
+  const readPermission = db.prepare('SELECT effect FROM tool_permissions WHERE scope = ? AND group_name = ? AND bot_name = ? AND tool = ?')
+  const dropPermission = db.prepare('DELETE FROM tool_permissions WHERE scope = ? AND group_name = ? AND bot_name = ? AND tool = ?')
 
   const readOwnNotes = db.prepare(
     'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE bot = ? AND group_name IS NULL ORDER BY id DESC LIMIT ?',
@@ -555,6 +582,7 @@ export function openData({ file }) {
         renameBotToolCalls.run(changes.name, name)
         renameBotApprovals.run(changes.name, name)
         renameBotSchedules.run(changes.name, name)
+        renameBotPermissions.run(changes.name, 'bot', name)
         renameBotMessages.run(changes.name, name)
         renameBotUserMessages.run(`you:${changes.name}`, `you:${name}`)
         const dmOld = `dm-${name}`
@@ -569,6 +597,7 @@ export function openData({ file }) {
           renameGroupMemories.run(dmNew, dmOld)
           renameGroupTasks.run(dmNew, dmOld)
           renameGroupSchedules.run(dmNew, dmOld)
+          renameGroupPermissions.run(dmNew, dmOld)
         }
         return data.getBot(changes.name)
       }
@@ -629,6 +658,7 @@ export function openData({ file }) {
       renameGroupMemories.run(nextName, name)
       renameGroupTasks.run(nextName, name)
       renameGroupSchedules.run(nextName, name)
+      renameGroupPermissions.run(nextName, name)
       return data.getGroup(nextName)
     },
 
@@ -731,6 +761,7 @@ export function openData({ file }) {
       dropBotToolCalls.run(name)
       dropBotMessages.run(name, `you:${name}`)
       dropBotSchedules.run(name)
+      dropBotPermissions.run('bot', name)
       dropBot.run(name)
       return footprint
     },
@@ -757,6 +788,7 @@ export function openData({ file }) {
       dropGroupMemories.run(name)
       dropGroupTasks.run(name)
       dropGroupSchedules.run(name)
+      dropGroupPermissions.run(name)
       dropGroupApprovals.run(name)
       dropGroup.run(name)
       return footprint
@@ -1032,6 +1064,63 @@ export function openData({ file }) {
     const result = writeScheduleEnabled.run(active === true ? 1 : 0, id)
     if (result.changes === 0) return null
     return data.getSchedule(id)
+  },
+
+  /**
+   * Tool permission rules. scope `bot` is one bot in one group; scope
+   * `group` covers every bot in that group (bot stored ''). tool '' (also
+   * written as `*`) means every tool. One row per scope+group+bot+tool,
+   * replaced on write.
+   */
+  setPermission({ scope, group, bot = '', tool = '', effect } = {}) {
+    if (scope !== 'bot' && scope !== 'group') throw new Error('scope must be "bot" or "group"')
+    if (effect !== 'ask' && effect !== 'allow' && effect !== 'deny') throw new Error('effect must be "ask", "allow" or "deny"')
+    assertName(group, 'group')
+    let botName = ''
+    if (scope === 'bot') { assertName(bot, 'bot'); botName = bot }
+    const cleanTool = tool === null || tool === undefined || tool === '*' ? '' : String(tool).trim()
+    if (cleanTool !== '' && !/^[a-z0-9][a-z0-9_-]*$/i.test(cleanTool)) throw new Error('tool must be a tool name, * or empty')
+    upsertPermission.run(scope, group, botName, cleanTool, effect, stamp())
+    return data.permissionsForGroup(group).find((row) => row.scope === scope && row.bot === botName && row.tool === cleanTool) ?? null
+  },
+
+  deletePermission({ scope, group, bot = '', tool = '' } = {}) {
+    if (scope !== 'bot' && scope !== 'group') throw new Error('scope must be "bot" or "group"')
+    assertName(group, 'group')
+    let botName = ''
+    if (scope === 'bot') { assertName(bot, 'bot'); botName = bot }
+    const cleanTool = tool === null || tool === undefined || tool === '*' ? '' : String(tool).trim()
+    return dropPermission.run(scope, group, botName, cleanTool).changes > 0
+  },
+
+  listPermissions() {
+    return readPermissions.all().map((row) => ({ id: row.id, scope: row.scope, group: row.group_name, bot: row.bot_name, tool: row.tool, effect: row.effect, createdAt: row.created_at }))
+  },
+
+  permissionsForGroup(group) {
+    assertName(group, 'group')
+    return readPermissionsForGroup.all(group).map((row) => ({ id: row.id, scope: row.scope, group: row.group_name, bot: row.bot_name, tool: row.tool, effect: row.effect, createdAt: row.created_at }))
+  },
+
+  permissionsForBot(bot) {
+    assertName(bot, 'bot')
+    return data.listPermissions().filter((row) => row.scope === 'bot' && row.bot === bot)
+  },
+
+  /**
+   * The effect for one call: a bot rule wins over a group rule; within a
+   * scope an exact tool rule wins over the all-tools ('') rule. No rule
+   * means `ask` - today's behaviour.
+   */
+  permissionEffect(group, bot, tool) {
+    if (typeof group !== 'string' || group === '' || typeof bot !== 'string' || bot === '') return 'ask'
+    const cleanTool = typeof tool === 'string' ? tool : ''
+    const candidates = [['bot', bot, cleanTool], ['bot', bot, ''], ['group', '', cleanTool], ['group', '', '']]
+    for (const [scope, botName, ruleTool] of candidates) {
+      const row = readPermission.get(scope, group, botName, ruleTool)
+      if (row) return row.effect
+    }
+    return 'ask'
   },
 
   close() {

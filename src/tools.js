@@ -607,7 +607,22 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
    * still shows it. Allow runs the tool as before; deny returns a plain
    * refusal the model reads, and the tool never runs. With no asker (a test
    * that gives none) the call is refused, never silently allowed.
+   *
+   * Permission rules are read where the approval row is created: an
+   * `allow` rule runs the tool with no ask (the caller still records the
+   * tool call), a `deny` rule refuses at once in the rejected-ask shape
+   * and never waits, and `ask` (the default) behaves exactly as before.
+   *
+   * Hard guard: manage_bot/manage_group actions that delete or change
+   * membership/admin (create stays askable, list never asks) are never
+   * skipped by an `allow` rule; they always ask. An explicit user rule
+   * can still deny them.
    */
+  function alwaysAsks(tool, input) {
+    if (tool.name !== 'manage_bot' && tool.name !== 'manage_group') return false
+    return input?.action !== 'list'
+  }
+
   function gatedTool(tool) {
     const run = tool.execute
     const needs = tool.needsApproval === true
@@ -619,7 +634,27 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
         }
         const group = callerGroup(context)
         const bot = callerName(context)
-        if (typeof askApproval !== 'function' || group === null || bot === 'unknown') {
+        if (group === null || bot === 'unknown') {
+          record(tool.name, input, context, false)
+          return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' })
+        }
+        let effect = 'ask'
+        try {
+          effect = data.permissionEffect(group, bot, tool.name)
+        } catch {
+          effect = 'ask'
+        }
+        if (effect === 'allow' && !alwaysAsks(tool, input)) {
+          return run(input, context)
+        }
+        if (effect === 'deny') {
+          record(tool.name, input, context, false)
+          return JSON.stringify({
+            ok: false,
+            error: `the user refused ${tool.name}, so it did not run. Tell the user it was refused.`,
+          })
+        }
+        if (typeof askApproval !== 'function') {
           record(tool.name, input, context, false)
           return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' })
         }

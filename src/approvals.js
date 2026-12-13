@@ -90,6 +90,15 @@ export function createApprovals({ data, wait: givenWait = null, onChanged = () =
     },
 
     /** Answer a pending ask. True when the row was still pending. */
+    answerAlways(id) {
+      const row = data.getApproval(id)
+      if (!row || row.status !== 'pending') return false
+      try {
+        data.setPermission({ scope: 'bot', group: row.group, bot: row.bot, tool: row.name, effect: 'allow' })
+      } catch { /* a rule write must not lose the answer below */ }
+      return approvals.answer(id, true)
+    },
+
     answer(id, allow) {
       const decided = data.decideApproval(id, allow ? 'allowed' : 'denied')
       if (!decided) return false
@@ -155,5 +164,11 @@ export function approvalCard(row) {
     detail: { text: approvalText(row.name, row.args) },
     at: Date.parse(row.createdAt) || Date.now(),
     answerable: true,
+    // The window card shows its third button only when this is truthy:
+    // `answerApproval(id, 'always')` then answers the ask and writes a
+    // bot rule for this tool in this group. No second group-level button:
+    // the card has room for one Always button, so group rules are set
+    // from the permission screen and :perms instead.
+    alwaysAllow: { scope: 'bot', tool: row.name },
   }
 }
