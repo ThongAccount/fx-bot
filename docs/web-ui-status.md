@@ -250,6 +250,80 @@ is documentation only here: nothing on the fx-bot side reads it, and the
 client gate is not consulted on this server. It is not enforced in this
 wave.
 
+## Filling the endpoint gap, wave 2
+
+The compat layer now also answers these endpoints from the store:
+
+- **`file-text` {file}** reads a file from the bot workspace
+  (`$FX_HOME/bot/workspace`, or `FX_WORK_DIR`) with the same traversal guard
+  the file tools use (`resolveInside`), and refuses files over 256 KiB, the
+  write cap. It returns `{whole: true, text, length, file}`, which is the
+  shape the fold reader checks. A missing file returns `undefined`, which
+  the caller already treats as "could not read it".
+- **`room-progress` {roomId}** returns one entry for a running turn:
+  `{callId, replies: [], speaking, current, next, phase}`. `speaking` is
+  the one bot whose turn it is (fx-bot runs bots one at a time); `next`
+  names the bots still to answer. No turn, no entry. The `replies` the
+  window polls for while a round runs are empty here: fx-bot has no relay
+  call, so settled rounds draw from `group-rows` instead. That field is
+  honestly empty, not filled.
+- **`earlier` {sessionId, cursor}** pages the `messages` table by
+  `{part: 0, beforeSeq, first}` cursors, like `room-chat` does by id. Items
+  are `bot`/`user` for a bot's own chat and `post`/`user` for a group.
+  `cursor` is null at the oldest row. `btw` is always empty: fx-bot has no
+  aside cards. `deliverables` is ignored.
+- **`group-rows` {roomId, from, to?, anchor?}** reads message rows in the
+  `from`..`to` id range as relay replies (`{botId, name, color, text,
+  roomSeq, time}`), with `open: false` and `speaking: []`. `anchor` is
+  ignored: fx-bot keeps no ledger anchor, so a relay range names rows by
+  id alone. User rows in the range are left out, as the live round draws
+  them separately.
+- **`task-note` {roomId, id, text}** and **`task-cancel` {roomId, id}**
+  store and cancel per-group task notes in the new `group_tasks` table
+  (group, task id, text, state, created_at). Both return true and bump the
+  revision. The task board itself is drawn from `state` tasks, which
+  fx-bot does not build yet, so a note has no board row to show on until
+  that lands; the stored note is the honest record.
+- **`usage` {timeZone}** returns real counts only: totals and per-bot and
+  per-group messages, turns, tool calls, approvals, and `since` (the first
+  logged activity), under `counts`. The page's own shape (`now`, `rows`,
+  `owners`, `models`, `kinds`) is filled with those counts in the message
+  slot and zeroes in every token slot, because the store keeps no token
+  numbers. It invents no token estimate.
+- **`run-stats` {botId}** returns `{sessionStats: {turns}, tokenUsage: null,
+  contextPressure: null, counts}`. The details line reads turns from
+  `sessionStats.turns`; speed, cache and context stay empty because fx-bot
+  records none of them.
+- **`schedules`, `schedule-create`, `schedule-delete`, `schedule-pause`,
+  `schedule-run`, `schedule-enable`, `schedule-test`** are backed by the
+  new `schedules` table (bot or group, title, prompt, script, mode, kind,
+  timing, enabled). Nothing fires them yet: there is no runner in this
+  wave. `schedule-run` and `schedule-test` say so plainly
+  ("scheduled tasks do not run yet") instead of faking a result. The view
+  name for a group target is `roomId`; for a bot target it is `botId` with
+  a `dm-<bot>` session id. The REPL gains `:schedules` to list the stored
+  rows.
+- **`memory-view`** {botId} or {roomId} lists notes newest first from the
+  `memories` table: a bot's own notes as scope `own` and its group-shared
+  notes as scope `team`; a group view lists the notes shared with that
+  group as scope `group`. Entries carry `text`, `scope`, `topic: null`,
+  `added` (date), `by: null`, `source: null`, `until: null`,
+  `expired: false`, `pinned: false`. `summary` is null and the panel
+  shows its empty summary state; `summarizing` is false. `sizes` are real
+  character counts of the listed entries; `limits` are the store caps
+  (4096). The other `memory-*` endpoints stay refused.
+- **`memory-ask` {botId|roomId, text}** answers by a simple text search
+  over those notes: words from the question are matched in note text and
+  tags, best matches first. No model call, no embeddings. It returns
+  `{reply, changes: [], view}`; `changes` is empty because a search
+  changes nothing.
+
+Fields the window reads that fx-bot cannot fill truthfully, and what they
+now hold: usage token slots (0), run-stats speed/cache/context (absent),
+schedule runner results (an error sentence), memory summary/by/source/
+pinned/topic/dates beyond the note date (null/false), `earlier` btw cards
+(empty), and `room-progress` replies while a round runs (empty).
+
 ## What was removed, commit by commit
 
 - `src/dscompat.js`: the `session-page`, `set-prefs`, `session-model`,
