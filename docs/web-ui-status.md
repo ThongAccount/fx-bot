@@ -467,6 +467,20 @@ the default stays `ask`, the old behaviour.
 
 Apache headers of the files that stay are untouched, and the NOTICE is intact.
 
+## Upload route, parts, resume, undo, wave 5
+
+The last core list. Read each call site for the exact payload and the fields read back.
+
+- `POST /api/bot/upload`: the composer sends one raw body with `X-Upload-Kind`, `X-File-Name`, `X-Media-Type` headers and reads `{ok:true, value:{id,name,size,mediaType,path}}`. Bytes go through the same `uploads/` path and the same 16 MiB cap as `stage-file`/`stage-image`. A 404/405 or a structured error makes the composer fall back to base64 RPC; serving the route means the fallback is not needed.
+- `memory-restore`: undo the newest not-yet-undone change for the bot (or group) from `memory_changes`. A removed note is re-added; an added note is removed. The change row is marked `undone`, history shows `restored: true`, and the revision bumps. It covers only the newest change per bot/group, pin flips are not logged so they cannot be undone, and undoing an undo writes a fresh change row, so repeated restores ping-pong rather than walking back through history.
+- `new-part` `{botId}`: starts the next part in the bot's own chat, returns `{botId, part, partIndex, sessionId}`. `group-new-part` `{roomId, botIds?}` starts a part for idle member chats and returns `{switched, alreadyClean, skipped:[{botId,reason:'busy'}], roomId}`. Messages gained a `part` column and a small `chat_parts` table holds the current part per group. `room-chat` and `earlier` return only the current part by default; `earlier` takes `cursor.part` for an older part.
+- `resume` `{botId, sessionId?, roomId?}`: re-runs the bot's last unanswered user message under the same turn id, with no duplicate user row. Refused while the turn is still running; answers `{resumed:false, reason}` when the turn was already answered or there is no unanswered message.
+- `answer-question` / `dismiss-question`: fx-bot has no question type and never creates one (`questions:{}` in state, nothing writes a question), so there is no waiting question to map to an approval row. `answer-question` refuses plainly (`bot/not-found`: no waiting question); a silent ok would lie. `dismiss-question` answers `{dismissed:true}`.
+- `view-reply` / `dismiss-view`: fx-bot keeps no view state (`views:{}`, `resolvedViews:{}`), so nothing waits for a view answer. `view-reply` answers `{applied:false, reason:'no view is waiting'}`; `dismiss-view` answers `{dismissed:true}`. No table was added for questions or views.
+- `btw-delete` `{sessionId, cardId}`: deletes the message row the card names when that row exists in that chat, answers `{deleted, id}` and bumps the revision. A missing row answers `{deleted:false}`.
+
+New store pieces: `messages.part` column, `chat_parts` table, `memory_changes.undone` column.
+
 ## Kept, and why
 
 - **The browser pane is gone; its detail host stays.** `browser-pane.js` is
