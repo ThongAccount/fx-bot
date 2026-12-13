@@ -242,6 +242,25 @@ test('the session follow opens with a snapshot of the bot chat', async () => {
   }
 })
 
+test('state answers unchanged for the same revision, and full after a mutation', async () => {
+  const { compat, close } = setup()
+  try {
+    const first = await compat.rpc('state', {})
+    const same = await compat.rpc('state', { since: first.revision })
+    assert.equal(same.revision, first.revision)
+    assert.equal(same.unchanged, true)
+    assert.equal(same.bots, undefined, 'an unchanged answer carries no roster')
+    await compat.rpc('update-room', { id: 'main', mode: 'chain' })
+    const after = await compat.rpc('state', { since: first.revision })
+    assert.equal(after.rooms[0].mode, 'chain', 'the saved mode is in the full answer this window takes')
+    assert.ok(after.revision > first.revision)
+    const again = await compat.rpc('state', { since: after.revision })
+    assert.equal(again.unchanged, true)
+  } finally {
+    close()
+  }
+})
+
 test('create-bot, update-bot, create-room and update-room serve the window', async () => {
   const { data, compat, close } = setup()
   try {

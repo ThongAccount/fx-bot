@@ -494,8 +494,12 @@ export function createCompat({ data, run, onRevision = () => {} }) {
   async function rpc(endpoint, payload) {
     const body = payload ?? {}
     switch (endpoint) {
-      case 'state':
-        return statePayload(data, revision)
+      case 'state': {
+        // The window only takes a full answer when the revision moved, so a save
+        // that bumps must be visible here at once; `unchanged` never applies.
+        const since = typeof body.since === 'number' ? body.since : -1
+        return since === revision ? { revision, liveKey: `fx-${revision}`, unchanged: true } : statePayload(data, revision)
+      }
       case 'room-chat': {
         const roomId = typeof body.roomId === 'string' ? body.roomId : ''
         return roomChatPage(data, roomId)
