@@ -6,7 +6,7 @@ import { approvalText } from './approvals.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { defaultInstructions } from './data.js'
-import { addMember, deleteBotPlan, deleteGroupPlan, removeMember, setAdmin, setMode } from './manage.js'
+import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, removeMember, setAdmin, setMode } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
 import { replyPrompt, runTurn } from './turn.js'
@@ -40,6 +40,7 @@ function usage() {
   out('  :history <group> <bot>    print the stored conversation')
   out('  :memory <bot> [query]     show a bot\'s notes and the notes shared with its group')
   out('  :newbot <name>            create a bot with default instructions')
+  out('  :dupbot <bot>             copy a bot with a -copy suffix, no groups')
   out('  :newgroup <name>          create a group with the last bot as admin')
   out('  :add <group> <bot>        add a bot to a group')
   out('  :remove <group> <bot>     remove a bot from a group')
@@ -426,6 +427,15 @@ async function handle(line) {
         return
       }
       out(setAdmin(data, group, bot))
+      break
+    }
+    case ':dupbot': {
+      const bot = rest[0]
+      if (!bot) {
+        out('Usage: :dupbot <bot>')
+        return
+      }
+      out(duplicateBot(data, bot))
       break
     }
     case ':rmbot': {

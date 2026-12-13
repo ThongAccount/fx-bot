@@ -1,4 +1,5 @@
-// The user's own team commands: :add, :remove, :mode, :admin, :rmbot, :rmgroup.
+// The user's own team commands: :add, :remove, :mode, :admin, :dupbot,
+// :rmbot, :rmgroup.
 //
 // They act as the user, not as a bot, so they skip the bot-admin rule that
 // manage_group enforces. Each function returns one line to print: either what
@@ -63,6 +64,13 @@ export function setAdmin(data, groupName, botName) {
 
   data.setGroupAdmin(group.name, bot.name)
   return `admin of ${group.name} is now ${bot.name}`
+}
+
+export function duplicateBot(data, botName) {
+  const source = data.getBot(botName)
+  if (!source) return `no such bot "${botName}"`
+  const copy = data.duplicateBot(source.name)
+  return `duplicated bot ${source.name} as ${copy.name} (no groups, no notes)`
 }
 
 /** A bot that leads a group would leave it without an admin, so that is refused. */
