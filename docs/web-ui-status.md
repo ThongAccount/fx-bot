@@ -206,12 +206,55 @@ create/edit outside the window and return the updated object; the window
 itself now saves through `update-room`/`update-bot` and pulls the roster
 back on the save answer.
 
+## Filling the endpoint gap, wave 1
+
+The compat layer used to answer nine endpoints. The small ones that unlock
+controls already drawn in the window are now real:
+
+- **`delete-bot`** removes the bot row, its group memberships, its notes, its
+  sessions, its tool-call rows and its message rows. It refuses, with code
+  `bot/refused`, while the bot has a running turn or a pending approval, so
+  no waiting work is dropped. When the main bot is deleted the next bot in
+  list order becomes main, so `state` never names a bot that is gone.
+- **`duplicate-bot`** copies the bot's instructions and model into a new bot
+  named `<bot>-copy` (numbered when taken), with no memberships, notes or
+  sessions.
+- **`set-main`** {id, main} marks the bot the window shows as its main bot:
+  one flag, cleared from the others, read back as `mainBotId`/`mainBotIds`
+  and each bot entry's additive `main` key. `main: false` clears it.
+- **`delete-room`** removes the group, its memberships, sessions, messages,
+  tool-call rows, notes and approvals. It refuses the last group and a group
+  with a running turn.
+- **`stop-chat` {botId}, `stop-member-work` {roomId, botId} and
+  `stop-room-work` {roomId}** are real cancels. libfx takes an `AbortSignal`
+  on a durable prompt; the engine forwards each turn's signal to the model
+  call, so a stop ends the call, the turn ends as failed with detail
+  `stopped`, and the status line shows "<bot> was stopped" instead of
+  hanging. A stop in a group turn names just that bot: later bots still run.
+  A pending approval for a stopped bot is denied, so the turn does not wait
+  forever on a card nobody will click. `stop-chat` with no running turn is a
+  no-op that still returns true.
+- **`changes-check`** {sessionId, seq} answers exactly `true` or `false`,
+  which is all the caller reads. fx-bot has no per-turn file snapshot and no
+  git workspace of its own, so it answers from what it does have: the group
+  log's recorded tool calls plus the workspace folder under
+  `$FX_HOME/bot/workspace`. It is true only when a file a recorded tool call
+  touched still exists there. It invents no diff. The review pane itself
+  still asks for `workspace-changes`, which is not served yet.
+
+Every store change bumps the revision and emits the roster feed event, like
+`create-bot` and `update-bot`. A refusal carries a `bot/refused` code and a
+plain sentence; the window shows that sentence in its toast (`hostText` in
+`api.js`). `BROWSER_ALLOWED` in `web/ds-bot/src/shared/browser-endpoints.js`
+is documentation only here: nothing on the fx-bot side reads it, and the
+client gate is not consulted on this server. It is not enforced in this
+wave.
+
 ## What was removed, commit by commit
 
 - `src/dscompat.js`: the `session-page`, `set-prefs`, `session-model`,
   `session-permissions`, `session-controls` and `session-feedback` answers. No
-  working screen reads them and fx-bot cannot fill them. `stop-chat` stays
-  because the chat code calls it; the Stop button that called it is gone.
+  working screen reads them and fx-bot cannot fill them.
 - `web/ds-bot/src/client/sidebar.js`: the account launcher, plugin button,
   update button, inbox rows and both `New…` buttons.
 - `web/app/ui/src/app.js`: the Settings gear, and the shortcut-availability
@@ -244,8 +287,6 @@ Apache headers of the files that stay are untouched, and the NOTICE is intact.
 
 ## Kept, and why
 
-- **`stop-chat`** in `src/dscompat.js`: the chat code posts it. It answers true
-  and the turn runs on; no button in the window calls it now.
 - **The browser pane is gone; its detail host stays.** `browser-pane.js` is
   deleted along with its Browser and Computer pages and `BROWSER_CSS`. It also
   hosted `BotPanel`, the shell that renders `DetailsDrawer`, so that shell
