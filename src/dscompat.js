@@ -10,8 +10,8 @@ import { newTurnId } from './context.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
-import { statSync, readFileSync, existsSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { statSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { basename, join, relative } from 'node:path'
 import { resolveInside } from './workdir.js'
 
 const COLOR_COUNT = 8
@@ -19,6 +19,9 @@ const COLORS = ['#7c5cff', '#0f9d8a', '#d4772b', '#2f6fdb', '#c2456b', '#6b8e23'
 const ITEM_LIMIT = 200
 const MAX_FILE_BYTES = 256 * 1024
 const EARLIER_PAGE = 50
+const SESSION_PAGE = 40
+const MAX_STAGE_BYTES = 16 * 1024 * 1024
+const MAX_STAGE_BATCH_BYTES = 64 * 1024 * 1024
 
 function fail(code, message) {
   const error = new Error(message ?? code)
@@ -219,6 +222,14 @@ export function statePayload(data, revision = 1, turns = {}) {
     secretStore: {},
     capabilities: [],
     capabilityStatuses: {},
+    imageLimits: {
+      maxImageBytes: MAX_STAGE_BYTES,
+      maxFileBytes: MAX_STAGE_BYTES,
+      maxBatchBytes: MAX_STAGE_BATCH_BYTES,
+      maxImagesPerMessage: 10,
+      maxMessageImageBytes: MAX_STAGE_BATCH_BYTES,
+      mediaTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    },
     phone: null,
     secretRequests: {},
     connectorRequests: {},
@@ -486,6 +497,83 @@ function mentionTargets(members, text) {
     if (name) named.add(name)
   }
   return named.size > 0 ? members.filter((bot) => named.has(bot)) : null
+}
+
+const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+
+/** A safe file name for an upload: base name only, control chars dropped. */
+function safeUploadName(name, fallback) {
+  const base = basename(String(name ?? '').replace(/\\/g, '/')).replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  return base === '' || base === '.' || base === '..' ? fallback : base.slice(0, 120)
+}
+
+function activityRows(data, group, bot, limit) {
+  const messages = data.messageRows(group, { limit: 200 }).filter((row) => row.author === bot)
+  const calls = data.toolCallsForBot(group, bot, 200)
+  const out = []
+  for (const call of calls) {
+    let text = ''
+    try {
+      const args = JSON.parse(call.args)
+      text = typeof args?.path === 'string' ? args.path : ''
+    } catch { text = '' }
+    out.push({ time: ms(call.createdAt), row: { seq: out.length, kind: 'tool', name: call.name, status: call.ok ? 'done' : 'failed', step: null, text } })
+  }
+  for (const row of messages) {
+    out.push({ time: ms(row.createdAt), row: { seq: out.length, kind: 'text', name: null, status: null, step: null, text: row.text } })
+  }
+  out.sort((a, b) => a.time - b.time)
+  return out.slice(-limit).map((entry, index) => ({ ...entry.row, seq: index }))
+}
+
+function sessionTurns(data, bot, { beforeSeq = null, maxMessages = SESSION_PAGE } = {}) {
+  const group = dmGroupName(bot)
+  const limit = Math.min(Math.max(Math.trunc(Number(maxMessages)) || SESSION_PAGE, 1), 100)
+  const count = data.countTurnsBefore(group, Number.MAX_SAFE_INTEGER)
+  const rows = uniqueUserRows(data.messageRows(group, { before: beforeSeq, limit }))
+  if (rows.length === 0) return { records: [], hasMore: false, turns: 0 }
+  const byTurn = new Map()
+  for (const row of rows) {
+    const key = row.turnId ?? `id:${row.id}`
+    if (!byTurn.has(key)) byTurn.set(key, [])
+    byTurn.get(key).push(row)
+  }
+  const events = []
+  let seq = 0
+  const turnKeys = [...byTurn.keys()]
+  for (let ti = 0; ti < turnKeys.length; ti += 1) {
+    const key = turnKeys[ti]
+    const turnRows = byTurn.get(key)
+    const turnNo = count - turnKeys.length + ti + 1
+    const first = turnRows[0]
+    const eventsForTurn = []
+    eventsForTurn.push({ seq: 0, type: 'turn/start', time: ms(first.createdAt), data: { turn: turnNo } })
+    for (const row of turnRows) {
+      if (!row.author.startsWith('you:')) continue
+      eventsForTurn.push({ seq: 0, type: 'user/message', time: ms(row.createdAt), data: { turn: turnNo, source: { kind: 'user' }, content: [{ type: 'text', text: row.text }] } })
+    }
+    const calls = key.startsWith('id:') ? [] : data.toolCallsForTurn(group, key)
+    const callBlocks = calls.map((call, index) => {
+      let args
+      try { args = JSON.parse(call.args) } catch { args = call.args }
+      return { id: `call-${key}-${index}`, type: 'tool-call', name: call.name, arguments: args, call }
+    })
+    eventsForTurn.push({ seq: 0, type: 'step/start', time: ms(turnRows.at(-1).createdAt), data: { turn: turnNo, step: 0 } })
+    for (const row of turnRows) {
+      if (row.author.startsWith('you:')) continue
+      const content = [...callBlocks.map((b) => ({ id: b.id, type: b.type, name: b.name, arguments: b.arguments })), { type: 'text', text: row.text }]
+      eventsForTurn.push({ seq: 0, type: 'assistant/message', time: ms(row.createdAt), data: { turn: turnNo, step: 0, message: { content } } })
+    }
+    for (const block of callBlocks) {
+      eventsForTurn.push({ seq: 0, type: 'tool/result', time: ms(block.call.createdAt), data: { turn: turnNo, step: 0, message: { source: { callId: block.id }, content: [{ type: 'text', text: block.call.ok ? 'ok' : 'failed' }], isError: block.call.ok !== true } } })
+    }
+    eventsForTurn.push({ seq: 0, type: 'step/end', time: ms(turnRows.at(-1).createdAt), data: { turn: turnNo, step: 0 } })
+    eventsForTurn.push({ seq: 0, type: 'turn/end', time: ms(turnRows.at(-1).createdAt), data: { turn: turnNo, reason: { kind: 'completed' } } })
+    for (const ev of eventsForTurn) { ev.seq = seq; seq += 1; events.push(ev) }
+  }
+  const oldestId = rows[0].id
+  const probe = data.messageRows(group, { before: oldestId, limit: 1 })
+  return { records: events.map((event) => ({ event })), hasMore: probe.length > 0, turns: count }
 }
 
 /**
@@ -1169,7 +1257,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       source: null,
       until: null,
       expired: false,
-      pinned: false,
+      pinned: note.pinned === true,
       id: note.id,
       group: note.group,
       bot: note.bot,
@@ -1237,6 +1325,297 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (hits.length === 0) reply = 'No note matches that question.'
     else reply = hits.map((hit) => hit.entry.text).join('\n')
     return { reply, changes: [], view }
+  }
+
+  function sessionPage(body) {
+    // The group-activity dialog sends { groupActivity: { roomId, botId, since,
+    // switching, handle } } and polls; the session transcript sends
+    // { sessionId, beforeSeq, throughSeq, maxMessages }.
+    if (body.groupActivity && typeof body.groupActivity === 'object') {
+      const ga = body.groupActivity
+      const roomId = botNameOf(ga.roomId)
+      const botId = botNameOf(ga.botId)
+      if (roomId === '' || botId === '') throw fail('bot/invalid', 'room and bot must be given')
+      const group = data.getGroup(roomId)
+      if (!group) throw fail('bot/not-found', `no such group "${roomId}"`)
+      if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+      const since = typeof ga.since === 'number' && Number.isFinite(ga.since) ? ga.since : null
+      const rows = activityRows(data, roomId, botId, 40)
+      const turn = turns.get(roomId)
+      const entry = turn?.bots?.find((b) => b.botId === botId)
+      let status = 'done'
+      if (entry?.phase === 'thinking') status = 'running'
+      else if (entry?.phase === 'stopped') status = 'stopped'
+      else if (entry?.phase === 'error') status = 'failed'
+      const pending = approvals ? data.pendingApprovals().filter((a) => a.group === roomId && a.bot === botId) : []
+      if (pending.length > 0) status = 'approval'
+      return {
+        handle: ga.handle ?? null,
+        status,
+        startedAt: since,
+        finishedAt: null,
+        step: Number.isInteger(entry?.step) ? entry.step : null,
+        truncated: rows.length >= 40,
+        canStop: entry !== undefined,
+        trigger: null,
+        goal: null,
+        recentError: entry?.phase === 'error' ? 'error' : null,
+        approvalIds: pending.map((a) => a.id),
+        rows,
+      }
+    }
+    const key = parseSessionKey(body.sessionId)
+    if (key === null) throw fail('bot/invalid', 'unknown session')
+    if (key.kind !== 'dm') throw fail('bot/invalid', 'unknown session')
+    if (!data.getBot(key.name)) throw fail('bot/not-found', `no such bot "${key.name}"`)
+    const beforeSeq = Number.isFinite(body.beforeSeq) ? Math.trunc(body.beforeSeq) : null
+    const through = Number.isFinite(body.throughSeq) ? Math.trunc(body.throughSeq) : null
+    // The transcript pages by event seq. fx-bot events are built per page, so
+    // seq is page-local; beforeSeq is read as a message-id cursor when it
+    // names an older message, else the page holds the newest messages.
+    const page = sessionTurns(data, key.name, { beforeSeq, maxMessages: body.maxMessages })
+    const records = through === null ? page.records : page.records.filter((r) => r.event.seq <= through)
+    return { records, hasMore: page.hasMore, turns: page.turns }
+  }
+
+  function stageUpload(body, isImage) {
+    const mediaType = botNameOf(body.mediaType)
+    if (isImage && !IMAGE_TYPES.has(mediaType)) {
+      throw fail('bot/refused', `image type "${mediaType || 'unknown'}" is not supported`)
+    }
+    const dataValue = typeof body.data === 'string' ? body.data : ''
+    if (dataValue === '') throw fail('bot/invalid', 'file data must not be empty')
+    let bytes
+    try {
+      bytes = Buffer.from(dataValue, 'base64')
+    } catch {
+      throw fail('bot/invalid', 'file data is not base64')
+    }
+    if (bytes.length === 0) throw fail('bot/invalid', 'file data is empty')
+    if (bytes.length > MAX_STAGE_BYTES) {
+      throw fail('bot/refused', `file is too large (max ${MAX_STAGE_BYTES} bytes)`)
+    }
+    if (typeof workspaceDir !== 'string' || workspaceDir === '') {
+      throw fail('bot/refused', 'no workspace is set')
+    }
+    const name = safeUploadName(body.name, isImage ? 'image' : 'file')
+    const uploads = join(workspaceDir, 'uploads')
+    mkdirSync(uploads, { recursive: true })
+    const stem = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const dot = name.lastIndexOf('.')
+    const stored = dot > 0 ? `${stem}${name.slice(dot)}` : stem
+    writeFileSync(join(uploads, stored), bytes)
+    return {
+      id: `uploads/${stored}`,
+      name,
+      size: bytes.length,
+      mediaType: mediaType || 'application/octet-stream',
+      path: `uploads/${stored}`,
+    }
+  }
+
+  function exchangeList(body) {
+    const a = botNameOf(body.a)
+    const b = botNameOf(body.b)
+    if (a === '' || b === '') throw fail('bot/invalid', 'both bots must be given')
+    if (a === b) return []
+    const groups = data.groupsForBot(a).filter((name) => data.isMember(name, b))
+    const entries = []
+    for (const group of groups) {
+      for (const row of data.messageRows(group, { limit: 500 })) {
+        if (row.author !== a && row.author !== b) continue
+        entries.push({
+          id: row.id,
+          from: row.author,
+          to: row.author === a ? b : a,
+          text: row.text.slice(0, 4000),
+          length: row.text.length,
+          time: ms(row.createdAt),
+          role: 'reply',
+          roomId: group,
+        })
+      }
+    }
+    entries.sort((x, y) => x.time - y.time || x.id - y.id)
+    return entries.slice(-200)
+  }
+
+  function exchangeText(body) {
+    const id = Number(body.id)
+    if (!Number.isInteger(id)) throw fail('bot/invalid', 'message id must be given')
+    const a = botNameOf(body.a)
+    const b = botNameOf(body.b)
+    const row = data.messageById(id)
+    if (!row) return undefined
+    if (a !== '' && b !== '' && row.author !== a && row.author !== b) return undefined
+    return { text: row.text, whole: true, length: row.text.length }
+  }
+
+  function memoryForget(body) {
+    const subject = memorySubject(body)
+    void subject
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    const scope = botNameOf(body.scope)
+    let notes = []
+    if (data.memoryNotes) {
+      // Rebuild from the subject the way memoryView does, then pick by text.
+      const view = memoryView(body)
+      notes = view.entries
+    }
+    const mine = notes.filter((e) => e.text === text && (scope === '' || e.scope === scope))
+    if (mine.length === 0) throw fail('bot/not-found', 'no such note')
+    const removed = data.deleteMemory(mine[0].id)
+    if (!removed) throw fail('bot/not-found', 'no such note')
+    bumpRoster()
+    return memoryView(body)
+  }
+
+  function memoryPin(body) {
+    const subject = memorySubject(body)
+    void subject
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    const scope = botNameOf(body.scope)
+    const view = memoryView(body)
+    const mine = view.entries.filter((e) => e.text === text && (scope === '' || e.scope === scope))
+    if (mine.length === 0) throw fail('bot/not-found', 'no such note')
+    const updated = data.setMemoryPinned(mine[0].id, body.pin === true)
+    if (!updated) throw fail('bot/not-found', 'no such note')
+    bumpRoster()
+    return memoryView(body)
+  }
+
+  function memoryHistory(body) {
+    const subject = memorySubject(body)
+    const limit = 50
+    let rows
+    if (subject.group) {
+      rows = data.memoryChanges({ group: subject.group, before: body.before ?? null, limit: limit + 1 })
+    } else {
+      rows = data.memoryChanges({ bot: subject.bot, before: body.before ?? null, limit: limit + 1 })
+    }
+    const more = rows.length > limit ? rows[limit - 1].id : null
+    const page = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      op: row.op === 'add' ? 'add' : row.op === 'remove' ? 'remove' : 'replace',
+      scope: row.scope,
+      text: row.text,
+      by: row.by,
+      time: ms(row.createdAt),
+      restored: false,
+      noteId: row.noteId,
+      bot: row.bot,
+      group: row.group,
+    }))
+    return { rows: page, more }
+  }
+
+  function workspaceChanges(body) {
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+    if (!Number.isInteger(body.seq)) throw fail('bot/invalid', 'seq must be given')
+    const key = parseSessionKey(sessionId)
+    if (key === null) throw fail('bot/invalid', 'unknown session')
+    const group = key.kind === 'dm' ? dmGroupName(key.name) : key.name
+    if (!data.getGroup(group)) throw fail('bot/not-found', `no such group "${group}"`)
+    const message = data.messageById(body.seq)
+    if (!message || message.group !== group) {
+      return { sessionId, seq: body.seq, turn: null, total: 0, added: 0, deleted: 0, files: [] }
+    }
+    const turnId = message.turnId
+    const calls = turnId ? data.toolCallsForTurn(group, turnId) : data.toolCallsSince(group, null)
+    const seen = new Map()
+    for (const call of calls) {
+      if (call.name !== 'write_file') continue
+      let path = ''
+      try { path = JSON.parse(call.args)?.path ?? '' } catch { path = '' }
+      if (typeof path !== 'string' || path === '') continue
+      seen.set(path, call)
+    }
+    const turn = data.countTurnsBefore(group, body.seq)
+    const files = []
+    let index = 0
+    for (const [path] of seen) {
+      let exists = false
+      let size = 0
+      let text = null
+      let binary = false
+      let oversized = false
+      if (typeof workspaceDir === 'string' && workspaceDir !== '') {
+        try {
+          const full = resolveInside(workspaceDir, path)
+          const info = statSync(full)
+          if (info.isFile()) {
+            exists = true
+            size = info.size
+            if (size > MAX_FILE_BYTES) oversized = true
+            else {
+              const buf = readFileSync(full)
+              if (buf.includes(0)) binary = true
+              else text = buf.toString('utf8')
+            }
+          }
+        } catch { exists = false }
+      }
+      const call = seen.get(path)
+      void call
+      files.push({
+        index,
+        path,
+        display: path,
+        added: 0,
+        deleted: 0,
+        binary,
+        oversized,
+        exists,
+        size,
+        text,
+      })
+      index += 1
+    }
+    if (body.index !== undefined && body.index !== null) {
+      const idx = Number(body.index)
+      const file = files.find((f) => f.index === idx) ?? null
+      if (!file) throw fail('bot/stale', 'this file diff is no longer available')
+      if (file.binary) return { kind: 'binary', path: file.path }
+      if (file.oversized) return { kind: 'oversized', path: file.path }
+      if (!file.exists) {
+        return { kind: 'missing', message: 'this file is no longer on disk', path: file.path }
+      }
+      const hunks = file.text === null ? [] : [{
+        oldStart: 1,
+        newStart: 1,
+        oldLines: 0,
+        newLines: file.text.split('\n').length,
+        lines: file.text.split('\n').map((line) => `+${line}`),
+      }]
+      return {
+        kind: 'text',
+        path: file.path,
+        before: false,
+        after: true,
+        coarse: true,
+        truncated: false,
+        hunks,
+      }
+    }
+    return {
+      sessionId,
+      seq: body.seq,
+      turn,
+      total: files.length,
+      added: 0,
+      deleted: 0,
+      files: files.map((f) => ({
+        index: f.index,
+        path: f.path,
+        display: f.display,
+        added: f.added,
+        deleted: f.deleted,
+        binary: f.binary,
+        oversized: f.oversized,
+        exists: f.exists,
+        size: f.size,
+      })),
+    }
   }
 
   function startTurn({ group, bots, text, onReply = null, onComplete = null }) {
@@ -1369,7 +1748,19 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       case 'send': {
         const key = parseSessionKey(body.sessionId)
         if (key === null) throw fail('bot/invalid', 'unknown session')
-        const text = typeof body.text === 'string' ? body.text.trim() : ''
+        let text = typeof body.text === 'string' ? body.text.trim() : ''
+        const stagedIds = [...(Array.isArray(body.images) ? body.images : []), ...(Array.isArray(body.files) ? body.files : [])]
+          .filter((value) => typeof value === 'string' && value !== '')
+        for (const stagedId of stagedIds) {
+          if (typeof workspaceDir !== 'string' || workspaceDir === '' || !existsSync(join(workspaceDir, stagedId))) {
+            throw fail('bot/refused', `staged file "${stagedId}" is not on disk`)
+          }
+        }
+        if (stagedIds.length > 0 && text === '') {
+          // Attachments reach the store only as staged files under uploads/;
+          // a name line keeps the message row readable in the log.
+          text = stagedIds.map((id) => basename(id)).join(', ')
+        }
         if (text === '') throw fail('bot/invalid', 'text must not be empty')
         if (key.kind === 'room') {
           const group = data.getGroup(key.name)
@@ -1473,6 +1864,24 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return memoryView(body)
       case 'memory-ask':
         return memoryAsk(body)
+      case 'memory-forget':
+        return memoryForget(body)
+      case 'memory-pin':
+        return memoryPin(body)
+      case 'memory-history':
+        return memoryHistory(body)
+      case 'session-page':
+        return sessionPage(body)
+      case 'stage-image':
+        return stageUpload(body, true)
+      case 'stage-file':
+        return stageUpload(body, false)
+      case 'exchange':
+        return exchangeList(body)
+      case 'exchange-text':
+        return exchangeText(body)
+      case 'workspace-changes':
+        return workspaceChanges(body)
       case 'capability-save': {
         const name = botNameOf(body.name)
         const tool = botNameOf(body.tool) || botNameOf(body.name)
