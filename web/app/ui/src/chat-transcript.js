@@ -62,7 +62,7 @@ export function clearScrollPositionCache() {
 
 const scrollEnd = node => Math.max(0, node.scrollHeight - node.clientHeight)
 const EMPTY_OBJ = {}
-const EMPTY_WORK = { bots: {}, approvals: [] }
+const EMPTY_WORK = { bots: {}, approvals: [], turns: {} }
 const EMPTY_SESSIONS = { ids: [], byId: {} }
 const NO_OBJ_HOOK = selector => selector(EMPTY_OBJ)
 const NO_WORK_HOOK = selector => selector(EMPTY_WORK)
@@ -623,11 +623,47 @@ function useRoomChat(roomId, part, feed, keep, onUserMatch) {
   return { view, load }
 }
 
-const PendingUserRows = memo(function PendingUserRows({ items, sessionId, classic = false, reconnecting = false }) {
+// One bot's line in the status under the just-sent message: what it is
+// doing now, in the pending-meta style. `waiting` (a pending approval) is
+// the state the user must act on, so it reads before the tool it waits on.
+export function turnStatusLine(entry) {
+  const name = entry?.botId ?? ''
+  if (entry?.waiting) return t('{name} is waiting for your approval', { name })
+  if (entry?.phase === 'error') return t('{name} could not finish', { name })
+  if (entry?.phase === 'tool' && entry.tool) return t('{bot} is using {name}', { bot: name, name: entry.tool })
+  return t('{name} is thinking', { name })
+}
+
+// The status lines for one turn record (state `turns[group]`): every bot
+// still to answer, the working one first. In chain mode only the bot whose
+// turn it is is working, so it gets a line and a hint that the rest follow;
+// in all/admin modes every bot still listed works. A failed turn keeps its
+// error line(s). Null when there is nothing to say (no record, or a record
+// whose bots have all answered).
+export function turnStatusLines(turn) {
+  if (!turn || !Array.isArray(turn.bots) || turn.bots.length === 0) return null
+  const lines = turn.mode === 'chain'
+    ? [turnStatusLine(turn.bots[0])]
+    : turn.bots.map((entry) => turnStatusLine(entry))
+  // `next` lists the targets still to answer, the working one first, so
+  // the ones after it are the ones that follow.
+  const follow = turn.mode === 'chain'
+    ? Math.max(0, (turn.next?.length ?? turn.bots.length) - 1)
+    : 0
+  if (follow > 0) lines.push(t('and {count} more follow', { count: follow }))
+  return lines
+}
+
+const PendingUserRows = memo(function PendingUserRows({ items, sessionId, classic = false, reconnecting = false, turn = null }) {
   if (!items || items.length === 0) return null
-  const meta = h('div', { className: 'dsb-pending-meta', 'data-reconnecting': reconnecting || undefined },
-    h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
-    h('span', null, reconnecting ? t('Waiting to confirm…') : t('Sending…')))
+  const lines = turnStatusLines(turn)
+  const meta = lines
+    ? h('div', { className: 'dsb-pending-meta', 'data-turn-status': '' },
+        h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
+        h('span', null, lines.map((line, index) => h(Fragment, { key: index }, index > 0 ? ' · ' : null, h(Shimmer, null, line)))))
+    : h('div', { className: 'dsb-pending-meta', 'data-reconnecting': reconnecting || undefined },
+        h('span', { className: 'dsb-pending-dot', 'aria-hidden': true }),
+        h('span', null, reconnecting ? t('Waiting to confirm…') : t('Sending…')))
   const rowCls = classic ? 'dsb-dsh-user' : 'bt-umsg'
   const stackCls = classic ? 'dsb-dsh-user-stack' : 'bt-ustack'
   const bodyCls = classic ? 'dsb-dsh-user-bubble' : 'bt-ubody'
@@ -731,6 +767,11 @@ export const Transcript = memo(function Transcript({
   const messageJump = hooks.useUi?.(state => state?.messageJump?.sessionId === sessionId ? state.messageJump : null)
   const sessionRunning = hooks.useSessionStatus(map => map.get(activeSessionId)?.running === true)
   const feedDisconnected = hooks.useConnection ? hooks.useConnection(state => state.status !== 'connected') : false
+  // The running turn for this chat, from `state.turns`: a room's own id,
+  // or `dm-<bot>` for a bot's own chat (the group the compat layer stored
+  // the turn under). The status under the user's message reads it.
+  const turnGroup = room?.id ?? (bot?.id ? `dm-${bot.id}` : null)
+  const activeTurn = useWork(work => (turnGroup ? work?.turns?.[turnGroup] : undefined))
 
   const earlierTopRef = useRef(null)
   const follow = useRef(true)
@@ -1626,7 +1667,7 @@ export const Transcript = memo(function Transcript({
               onProgrammaticScroll,
               registry,
             }),
-          !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected }) : null,
+          !subagentReadOnly ? h(PendingUserRows, { items: transcriptPending, sessionId: viewedSessionId, classic: isClassic, reconnecting: feedDisconnected, turn: activeTurn }) : null,
           tail,
           // The Bot views' activity row (from the header pill) draws itself in here.
           !viewingSubagent ? h('div', { 'data-bt-running': '' }) : null))),

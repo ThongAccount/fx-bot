@@ -54,7 +54,7 @@ function useClassicTab() {
 
 const EMPTY_OBJ = Object.freeze({})
 const EMPTY_LIST = Object.freeze([])
-const EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ, rooms: EMPTY_OBJ, approvals: EMPTY_LIST })
+const EMPTY_WORK = Object.freeze({ bots: EMPTY_OBJ, rooms: EMPTY_OBJ, approvals: EMPTY_LIST, turns: EMPTY_OBJ })
 const EMPTY_SESSIONS = Object.freeze({ ids: EMPTY_LIST, byId: EMPTY_OBJ })
 const EMPTY_MAP = new Map()
 const CONNECTED_STATE = Object.freeze({ status: 'connected' })

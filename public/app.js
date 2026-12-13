@@ -257,11 +257,62 @@ function typingRow(bot) {
   name.style.color = colorFor(bot)
   name.textContent = bot
   const bubble = document.createElement('div')
-  bubble.className = 'bubble'
-  bubble.innerHTML = '<span class="dots"></span>'
+  bubble.className = 'bubble typing-text'
+  bubble.textContent = `${bot} is thinking`
   body.append(name, bubble)
   row.append(body)
   return row
+}
+
+// The status text for one bot's turn, from a `status` event's bot entry:
+// the same words the window shows — thinking, the tool it uses, waiting
+// for the user's approval, or a plain failed line.
+function statusText(entry) {
+  if (!entry) return ''
+  if (entry.waiting) return `${entry.botId} is waiting for your approval`
+  if (entry.phase === 'error') return `${entry.botId} could not finish`
+  if (entry.phase === 'tool' && entry.tool) return `${entry.botId} is using ${entry.tool}`
+  return `${entry.botId} is thinking`
+}
+
+// Draw one `status` event: one row per bot still working (in chain mode
+// only the bot whose turn it is, plus a hint that the rest follow), each
+// row's text set to that bot's status. A row whose bot is no longer listed
+// is removed, so a reply already taken away stays gone; an error row
+// stays until the stream's `done` clears it (or the next send replaces
+// the log). Rows are keyed by bot name, as before.
+function showStatus(payload) {
+  const bots = Array.isArray(payload.bots) ? payload.bots : []
+  const working = payload.mode === 'chain' ? bots.slice(0, 1) : bots
+  const shown = new Set(working.map((entry) => entry.botId))
+  for (const row of list.querySelectorAll('[data-typing]')) {
+    if (!shown.has(row.dataset.typing)) row.remove()
+  }
+  for (const entry of working) {
+    let row = list.querySelector(`[data-typing="${CSS.escape(entry.botId)}"]`)
+    if (!row) {
+      row = typingRow(entry.botId)
+      list.append(row)
+    }
+    const bubble = row.querySelector('.typing-text')
+    if (bubble) bubble.textContent = statusText(entry)
+    row.dataset.failed = entry.phase === 'error' ? 'true' : ''
+  }
+  if (payload.mode === 'chain') {
+    // `next` lists the targets still to answer, the working one first.
+    const follow = Math.max(0, (Array.isArray(payload.next) ? payload.next.length : bots.length) - 1)
+    const first = working[0]
+    if (first && follow > 0) {
+      const row = list.querySelector(`[data-typing="${CSS.escape(first.botId)}"]`)
+      const bubble = row?.querySelector('.typing-text')
+      if (bubble) bubble.textContent = `${statusText(first)} · and ${follow} more follow`
+    }
+  }
+  scrollDown()
+}
+
+function clearTyping() {
+  for (const row of list.querySelectorAll('[data-typing]')) row.remove()
 }
 
 async function loadMessages() {
@@ -407,8 +458,10 @@ function closePanel() {
 
 function targetsFor(group, bot) {
   if (bot) return [bot]
+  const names = group.members.map((member) => member.name)
+  if (group.replyMode === 'chain') return names
   if (group.replyMode === 'all') {
-    return [group.adminBot, ...group.members.map((member) => member.name).filter((name) => name !== group.adminBot)]
+    return [group.adminBot, ...names.filter((name) => name !== group.adminBot)]
   }
   return [group.adminBot]
 }
@@ -498,15 +551,31 @@ async function send(text, bot) {
       throw new Error(body?.error ?? `HTTP ${response.status}`)
     }
     await stream(response, (event, payload) => {
+      if (event === 'status') {
+        showStatus(payload)
+        return
+      }
+      if (event === 'done') {
+        // A failed turn's line stays until the reload below replaces the
+        // log with the stored rows; every other row is already gone.
+        for (const row of list.querySelectorAll('[data-typing]:not([data-failed="true"])')) row.remove()
+        return
+      }
       if (event !== 'reply') return
       list.querySelector(`[data-typing="${CSS.escape(payload.bot)}"]`)?.remove()
       if (payload.skipped) return
       appendReply(payload.bot, payload.text ?? '', payload.error)
+      // The next bot's turn starts now; its row reappears from the next
+      // status (or the reload below if the turn ends at once).
     })
   } catch (error) {
     toast(error.message)
   } finally {
     state.busy = false
+    // A failed turn's status row is replaced by the reloaded log too (the
+    // stored error reply names it); clear whatever is left so no line
+    // hangs past this send.
+    clearTyping()
     await loadMessages()
     try {
       await refreshState()

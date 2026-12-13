@@ -10,8 +10,8 @@ import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { newTurnId } from './context.js'
-import { createApprovals } from './approvals.js'
-import { createCompat } from './dscompat.js'
+import { createApprovals, approvalCard } from './approvals.js'
+import { buildTurnMap, createCompat } from './dscompat.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
@@ -140,12 +140,13 @@ function botCheck(data, name) {
 }
 
 /** The sidebar and header data: bots, groups, members, modes and unread. */
-export function buildState(data, seen = new Map()) {
+export function buildState(data, seen = new Map(), turns = {}) {
   const bots = data.listBots().map((bot) => ({
     name: bot.name,
     model: resolvedModel(bot),
     modelSource: modelSource(bot),
   }))
+  const turnMap = buildTurnMap(data, turns)
   const groups = data.listGroups().map((group) => {
     const members = data.listMembers(group.name).map((row) => ({ name: row.bot, admin: row.bot === group.adminBot }))
     return {
@@ -156,7 +157,7 @@ export function buildState(data, seen = new Map()) {
       unread: data.unreadCount(group.name, seen.get(group.name) ?? 0),
     }
   })
-  return { bots, groups }
+  return { bots, groups, turns: turnMap }
 }
 
 /**
@@ -339,12 +340,68 @@ async function postMessage(app, res, groupName, req) {
   }
   if (targets.length === 0) throw httpError(400, `group "${group.name}" has no members`)
 
+  sseHead(res)
+  // The plain page runs through the compat layer, so its turn progress and
+  // reply stream are the same records the window reads: one `status` event
+  // per change, the `turns` map as it stands for this group, then the same
+  // `reply`/`done` events it always got (additive only).
+  if (app.compat) {
+    // The stream ends from the turn's own completion, exactly once,
+    // however it ended: unanswered bots get their skipped reply, one
+    // final `status` (so a failed turn leaves its plain line), then done
+    // with the real turn id.
+    await new Promise((resolve) => {
+      let turnId = null
+      let finished = false
+      const finish = ({ turn, bots: unanswered }) => {
+        if (finished) return
+        finished = true
+        offTurns()
+        for (const bot of unanswered) sseEvent(res, 'reply', { bot, text: '', skipped: true })
+        if (turn) sseEvent(res, 'status', { group: group.name, turnId: turn.turnId, mode: turn.mode, next: turn.next, bots: turn.bots })
+        else if (turnId) sseEvent(res, 'status', { group: group.name, turnId, mode: group.replyMode, next: [], bots: [] })
+        sseEvent(res, 'done', { group: group.name, turnId: turn?.turnId ?? turnId ?? newTurnId(), bots: targets })
+        res.end()
+        resolve()
+      }
+      const offTurns = app.compat.subscribeTurns((map) => {
+        const turn = map[group.name]
+        if (!turn) return
+        if (turnId === null) turnId = turn.turnId
+        if (turn.turnId !== turnId) return
+        sseEvent(res, 'status', { group: group.name, turnId: turn.turnId, mode: turn.mode, next: turn.next, bots: turn.bots })
+      })
+      try {
+        turnId = app.compat.startSimpleTurn({
+          group: group.name,
+          bots: targets,
+          text,
+          onReply: (reply) => {
+            sseEvent(res, 'reply', { bot: reply.bot, text: reply.text, ...(reply.error ? { error: reply.error } : {}) })
+          },
+          onComplete: finish,
+        })
+      } catch (error) {
+        sseEvent(res, 'error', { error: error?.message ?? String(error) })
+        finish({ turn: null, bots: targets })
+      }
+      // The record was created before the subscription's turn id was
+      // known, so its first status may have been filtered out above;
+      // send the record as it stands now, once.
+      if (!finished && turnId !== null) {
+        const first = app.compat.turnProgress()[group.name]
+        if (first && first.turnId === turnId) {
+          sseEvent(res, 'status', { group: group.name, turnId: first.turnId, mode: first.mode, next: first.next, bots: first.bots })
+        }
+      }
+    }).catch(() => {})
+    return
+  }
+
   const turnId = newTurnId()
+  let sent = 0
   // The same user row per bot as a REPL turn, so :history shows it for each.
   for (const bot of targets) app.data.appendMessage(group.name, `you:${bot}`, text, turnId)
-
-  sseHead(res)
-  let sent = 0
   try {
     for await (const reply of app.run({ group: group.name, bots: targets, message: text, turnId })) {
       sent += 1
@@ -410,7 +467,7 @@ async function route(app, req, res) {
   }
 
   if (req.method === 'GET' && parts.length === 2 && parts[1] === 'state') {
-    return sendJson(res, 200, buildState(app.data, app.seen))
+    return sendJson(res, 200, buildState(app.data, app.seen, app.compat?.turnProgress?.() ?? {}))
   }
 
   if (parts[1] === 'bots' && parts.length === 2 && req.method === 'POST') {

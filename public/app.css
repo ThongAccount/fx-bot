@@ -373,16 +373,14 @@ button.av:hover {
   padding: 10px 16px;
 }
 
-.typing .dots::after {
-  content: "";
-  animation: dots 1.2s steps(4, end) infinite;
+/* The bot's own status words (thinking, using a tool, waiting for an
+   approval); failed turns read as a plain line, in the refusal colour. */
+.typing .typing-text {
+  color: var(--muted);
 }
 
-@keyframes dots {
-  0% { content: ""; }
-  25% { content: "."; }
-  50% { content: ".."; }
-  75% { content: "..."; }
+.typing[data-failed="true"] .typing-text {
+  color: #c2685f;
 }
 
 /* Composer. */
