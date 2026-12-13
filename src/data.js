@@ -220,6 +220,19 @@ export function openData({ file }) {
       UNIQUE (scope, group_name, bot_name, tool)
     );
     CREATE INDEX IF NOT EXISTS tool_permissions_by_group ON tool_permissions (group_name, scope, bot_name, tool);
+    CREATE TABLE IF NOT EXISTS memory_changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bot TEXT NOT NULL,
+      group_name TEXT,
+      note_id INTEGER NOT NULL,
+      op TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      text TEXT NOT NULL,
+      by_name TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS memory_changes_by_bot ON memory_changes (bot, id);
+    CREATE INDEX IF NOT EXISTS memory_changes_by_group ON memory_changes (group_name, id);
   `)
 
   // An older database has messages without turn_id. Add it in place, and leave
@@ -234,6 +247,12 @@ export function openData({ file }) {
   const botColumns = db.prepare('PRAGMA table_info(bots)').all()
   if (!botColumns.some((column) => column.name === 'is_main')) {
     db.exec('ALTER TABLE bots ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0')
+  }
+
+  // Older databases have no pin flag on notes: add it in place.
+  const memoryColumns = db.prepare('PRAGMA table_info(memories)').all()
+  if (!memoryColumns.some((column) => column.name === 'pinned')) {
+    db.exec('ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
   }
 
   const readSession = db.prepare('SELECT session_id FROM sessions WHERE group_name = ? AND bot = ?')
@@ -279,6 +298,7 @@ export function openData({ file }) {
   const renameBotMembers = db.prepare('UPDATE group_members SET bot = ? WHERE bot = ?')
   const renameBotSessions = db.prepare('UPDATE sessions SET bot = ? WHERE bot = ?')
   const renameBotMemories = db.prepare('UPDATE memories SET bot = ? WHERE bot = ?')
+  const renameBotMemoryChanges = db.prepare('UPDATE memory_changes SET bot = ? WHERE bot = ?')
   const renameBotToolCalls = db.prepare('UPDATE group_tool_calls SET bot = ? WHERE bot = ?')
   const renameBotApprovals = db.prepare('UPDATE approvals SET bot = ? WHERE bot = ?')
   const renameBotSchedules = db.prepare('UPDATE schedules SET bot = ? WHERE bot = ?')
@@ -298,6 +318,7 @@ export function openData({ file }) {
   const renameGroupToolCalls = db.prepare('UPDATE group_tool_calls SET group_name = ? WHERE group_name = ?')
   const renameGroupApprovals = db.prepare('UPDATE approvals SET group_name = ? WHERE group_name = ?')
   const renameGroupMemories = db.prepare('UPDATE memories SET group_name = ? WHERE group_name = ?')
+  const renameGroupMemoryChanges = db.prepare('UPDATE memory_changes SET group_name = ? WHERE group_name = ?')
   const renameGroupTasks = db.prepare('UPDATE group_tasks SET group_name = ? WHERE group_name = ?')
   const renameGroupSchedules = db.prepare('UPDATE schedules SET group_name = ? WHERE group_name = ?')
   const renameGroupPermissions = db.prepare('UPDATE tool_permissions SET group_name = ? WHERE group_name = ?')
@@ -312,6 +333,7 @@ export function openData({ file }) {
   const dropBotMembers = db.prepare('DELETE FROM group_members WHERE bot = ?')
   const dropBotSessions = db.prepare('DELETE FROM sessions WHERE bot = ?')
   const dropBotMemories = db.prepare('DELETE FROM memories WHERE bot = ?')
+  const dropBotMemoryChanges = db.prepare('DELETE FROM memory_changes WHERE bot = ?')
   const dropBotSchedules = db.prepare('DELETE FROM schedules WHERE bot = ?')
   const dropBotPermissions = db.prepare('DELETE FROM tool_permissions WHERE scope = ? AND bot_name = ?')
   const countBotGroups = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE bot = ?')
@@ -325,6 +347,7 @@ export function openData({ file }) {
   const dropGroupSessions = db.prepare('DELETE FROM sessions WHERE group_name = ?')
   const dropGroupMessages = db.prepare('DELETE FROM messages WHERE group_name = ?')
   const dropGroupMemories = db.prepare('DELETE FROM memories WHERE group_name = ?')
+  const dropGroupMemoryChanges = db.prepare('DELETE FROM memory_changes WHERE group_name = ?')
   const dropGroupTasks = db.prepare('DELETE FROM group_tasks WHERE group_name = ?')
   const dropGroupSchedules = db.prepare('DELETE FROM schedules WHERE group_name = ?')
   const dropGroupPermissions = db.prepare('DELETE FROM tool_permissions WHERE group_name = ?')
@@ -341,8 +364,42 @@ export function openData({ file }) {
   const readGroupsForBot = db.prepare('SELECT group_name FROM group_members WHERE bot = ? ORDER BY group_name')
 
   const insertMemory = db.prepare('INSERT INTO memories (bot, group_name, text, tags, created_at) VALUES (?, ?, ?, ?, ?)')
+  const readMemoryById = db.prepare('SELECT id, bot, group_name, text, tags, pinned, created_at FROM memories WHERE id = ?')
+  const dropMemoryRow = db.prepare('DELETE FROM memories WHERE id = ?')
+  const writeMemoryPin = db.prepare('UPDATE memories SET pinned = ? WHERE id = ?')
+  const insertMemoryChange = db.prepare(
+    'INSERT INTO memory_changes (bot, group_name, note_id, op, scope, text, by_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  )
+  const readMemoryChanges = db.prepare(
+    'SELECT id, bot, group_name, note_id, op, scope, text, by_name, created_at FROM memory_changes WHERE bot = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
+  )
+  const readGroupMemoryChanges = db.prepare(
+    'SELECT id, bot, group_name, note_id, op, scope, text, by_name, created_at FROM memory_changes WHERE group_name = ? AND (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?',
+  )
+  const readMessageById = db.prepare('SELECT id, group_name, author, text, turn_id, created_at FROM messages WHERE id = ?')
+  const countTurnsForMessage = db.prepare(
+    'SELECT COUNT(DISTINCT turn_id) AS n FROM messages WHERE group_name = ? AND turn_id IS NOT NULL AND id <= ?',
+  )
+
+  function noteRow(row) {
+    return {
+      id: row.id,
+      bot: row.bot,
+      group: row.group_name,
+      text: row.text,
+      tags: row.tags,
+      pinned: row.pinned === 1,
+      createdAt: row.created_at,
+    }
+  }
+
+  function recordMemoryChange(note, op, by) {
+    insertMemoryChange.run(
+      note.bot, note.group ?? null, note.id, op, note.group ? 'team' : 'own', note.text, by, stamp(),
+    )
+  }
   const readMemories = db.prepare(`
-    SELECT id, bot, group_name, text, tags, created_at FROM memories
+    SELECT id, bot, group_name, text, tags, pinned, created_at FROM memories
     WHERE (bot = ? OR group_name = ?)
       AND (text LIKE ? OR IFNULL(tags, '') LIKE ?)
     ORDER BY id DESC LIMIT ?
@@ -381,13 +438,13 @@ export function openData({ file }) {
   const dropPermission = db.prepare('DELETE FROM tool_permissions WHERE scope = ? AND group_name = ? AND bot_name = ? AND tool = ?')
 
   const readOwnNotes = db.prepare(
-    'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE bot = ? AND group_name IS NULL ORDER BY id DESC LIMIT ?',
+    'SELECT id, bot, group_name, text, tags, pinned, created_at FROM memories WHERE bot = ? AND group_name IS NULL ORDER BY id DESC LIMIT ?',
   )
   const readGroupNotes = db.prepare(
-    'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE group_name = ? ORDER BY id DESC LIMIT ?',
+    'SELECT id, bot, group_name, text, tags, pinned, created_at FROM memories WHERE group_name = ? ORDER BY id DESC LIMIT ?',
   )
   const readBotGroupNotes = db.prepare(
-    'SELECT id, bot, group_name, text, tags, created_at FROM memories WHERE bot = ? AND group_name = ? ORDER BY id DESC LIMIT ?',
+    'SELECT id, bot, group_name, text, tags, pinned, created_at FROM memories WHERE bot = ? AND group_name = ? ORDER BY id DESC LIMIT ?',
   )
   const readTurnRows = db.prepare(
     'SELECT id, author, text, turn_id, created_at FROM messages WHERE group_name = ? AND turn_id = ? ORDER BY id',
@@ -579,6 +636,7 @@ export function openData({ file }) {
         renameBotMembers.run(changes.name, name)
         renameBotSessions.run(changes.name, name)
         renameBotMemories.run(changes.name, name)
+        renameBotMemoryChanges.run(changes.name, name)
         renameBotToolCalls.run(changes.name, name)
         renameBotApprovals.run(changes.name, name)
         renameBotSchedules.run(changes.name, name)
@@ -595,6 +653,7 @@ export function openData({ file }) {
           renameGroupToolCalls.run(dmNew, dmOld)
           renameGroupApprovals.run(dmNew, dmOld)
           renameGroupMemories.run(dmNew, dmOld)
+          renameGroupMemoryChanges.run(dmNew, dmOld)
           renameGroupTasks.run(dmNew, dmOld)
           renameGroupSchedules.run(dmNew, dmOld)
           renameGroupPermissions.run(dmNew, dmOld)
@@ -656,6 +715,7 @@ export function openData({ file }) {
       renameGroupToolCalls.run(nextName, name)
       renameGroupApprovals.run(nextName, name)
       renameGroupMemories.run(nextName, name)
+      renameGroupMemoryChanges.run(nextName, name)
       renameGroupTasks.run(nextName, name)
       renameGroupSchedules.run(nextName, name)
       renameGroupPermissions.run(nextName, name)
@@ -757,6 +817,7 @@ export function openData({ file }) {
       dropBotMembers.run(name)
       dropBotSessions.run(name)
       dropBotMemories.run(name)
+      dropBotMemoryChanges.run(name)
       dropBotApprovals.run(name)
       dropBotToolCalls.run(name)
       dropBotMessages.run(name, `you:${name}`)
@@ -786,6 +847,7 @@ export function openData({ file }) {
       dropGroupMessages.run(name)
       dropGroupToolCalls.run(name)
       dropGroupMemories.run(name)
+      dropGroupMemoryChanges.run(name)
       dropGroupTasks.run(name)
       dropGroupSchedules.run(name)
       dropGroupPermissions.run(name)
@@ -861,14 +923,17 @@ export function openData({ file }) {
       checkText(text, 'text', MAX_MEMORY_BYTES)
       const cleanTags = typeof tags === 'string' && tags.trim() !== '' ? tags.trim() : null
       const result = insertMemory.run(bot, group ?? null, text, cleanTags, stamp())
-      return {
+      const note = {
         id: Number(result.lastInsertRowid),
         bot,
         group: group ?? null,
         text,
         tags: cleanTags,
+        pinned: false,
         createdAt: stamp(),
       }
+      recordMemoryChange(note, 'add', bot)
+      return note
     },
 
     /** The bot's own notes plus notes shared with `group`, newest first. */
@@ -877,14 +942,7 @@ export function openData({ file }) {
       if (group !== null) assertName(group, 'group')
       const n = Math.min(Math.max(Math.trunc(Number(limit)) || 10, 1), 20)
       const like = `%${String(query ?? '')}%`
-      return readMemories.all(bot, group, like, like, n).map((row) => ({
-        id: row.id,
-        bot: row.bot,
-        group: row.group_name,
-        text: row.text,
-        tags: row.tags,
-        createdAt: row.created_at,
-      }))
+      return readMemories.all(bot, group, like, like, n).map(noteRow)
     },
 
     /** One turn's rows in a group, oldest first. */
@@ -929,14 +987,7 @@ export function openData({ file }) {
   memoryNotes({ bot, group = null, limit = 100 } = {}) {
     assertName(bot, 'bot')
     const n = Math.min(Math.max(Math.trunc(Number(limit)) || 100, 1), 200)
-    const map = (row) => ({
-      id: row.id,
-      bot: row.bot,
-      group: row.group_name,
-      text: row.text,
-      tags: row.tags,
-      createdAt: row.created_at,
-    })
+    const map = noteRow
     if (group !== null && group !== undefined) {
       assertName(group, 'group')
       const shared = readBotGroupNotes.all(bot, group, n).map(map)
@@ -950,6 +1001,65 @@ export function openData({ file }) {
       }
     }
     return out.sort((a, b) => b.id - a.id).slice(0, n)
+  },
+
+  /** One message row by id, or null. */
+  messageById(id) {
+    const row = readMessageById.get(Number(id))
+    return row ? { id: row.id, group: row.group_name, author: row.author, text: row.text, turnId: row.turn_id, createdAt: row.created_at } : null
+  },
+
+  /** How many distinct turns a group had up to and including one message. */
+  countTurnsBefore(group, messageId) {
+    assertName(group, 'group')
+    return Number(countTurnsForMessage.get(group, Math.trunc(Number(messageId)) || 0).n)
+  },
+
+  /** Delete one note by id. The deleted row comes back, or null when absent. */
+  deleteMemory(id) {
+    const row = readMemoryById.get(Number(id))
+    if (!row) return null
+    const note = noteRow(row)
+    dropMemoryRow.run(note.id)
+    recordMemoryChange(note, 'remove', 'user')
+    return note
+  },
+
+  /** Set or clear the pin flag on one note. The row comes back, or null. */
+  setMemoryPinned(id, pinned) {
+    const row = readMemoryById.get(Number(id))
+    if (!row) return null
+    writeMemoryPin.run(pinned === true ? 1 : 0, Number(id))
+    return { ...noteRow(row), pinned: pinned === true }
+  },
+
+  /**
+   * Recent changes to one bot's notes (or one group's shared notes),
+   * newest first. `before` is a change id cursor: rows older than it.
+   * Pin flips are flag changes, not content changes, so they are not logged.
+   */
+  memoryChanges({ bot, group = null, before = null, limit = 50 } = {}) {
+    const cursor = before === null || before === undefined || before === '' ? null : Math.trunc(Number(before))
+    const n = Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 100)
+    let rows
+    if (group !== null && group !== undefined) {
+      assertName(group, 'group')
+      rows = readGroupMemoryChanges.all(group, cursor, cursor, n)
+    } else {
+      assertName(bot, 'bot')
+      rows = readMemoryChanges.all(bot, cursor, cursor, n)
+    }
+    return rows.map((row) => ({
+      id: row.id,
+      bot: row.bot,
+      group: row.group_name,
+      noteId: row.note_id,
+      op: row.op,
+      scope: row.scope,
+      text: row.text,
+      by: row.by_name,
+      createdAt: row.created_at,
+    }))
   },
 
   /**
