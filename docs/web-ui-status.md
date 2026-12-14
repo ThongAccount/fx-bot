@@ -212,10 +212,15 @@ The compat layer used to answer nine endpoints. The small ones that unlock
 controls already drawn in the window are now real:
 
 - **`delete-bot`** removes the bot row, its group memberships, its notes, its
-  sessions, its tool-call rows and its message rows. It refuses, with code
+  sessions, its tool-call rows and its message rows. It also removes the bot's
+  own direct chat: the hidden `dm-<bot>` group goes with the bot, with its
+  members, messages, tool calls, parts, notes, rules and approvals, so a bot
+  the user has messaged one to one is never undeletable. It refuses, with code
   `bot/refused`, while the bot has a running turn or a pending approval, so
   no waiting work is dropped. When the main bot is deleted the next bot in
-  list order becomes main, so `state` never names a bot that is gone.
+  list order becomes main, so `state` never names a bot that is gone. The
+  REPL's `:rmbot` refuses only when the bot is admin of a real group (a
+  `dm-` group never refuses).
 - **`duplicate-bot`** copies the bot's instructions and model into a new bot
   named `<bot>-copy` (numbered when taken), with no memberships, notes or
   sessions.
@@ -224,7 +229,10 @@ controls already drawn in the window are now real:
   and each bot entry's additive `main` key. `main: false` clears it.
 - **`delete-room`** removes the group, its memberships, sessions, messages,
   tool-call rows, notes and approvals. It refuses the last group and a group
-  with a running turn.
+  with a running turn. The last-group rule protects only real groups: a
+  `dm-` group is one bot's own chat, so deleting it is allowed even when it
+  is the only group, and the window copes with zero groups (a fresh direct
+  chat makes its `dm-` group again on the next send).
 - **`stop-chat` {botId}, `stop-member-work` {roomId, botId} and
   `stop-room-work` {roomId}** are real cancels. libfx takes an `AbortSignal`
   on a durable prompt; the engine forwards each turn's signal to the model

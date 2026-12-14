@@ -123,7 +123,7 @@ goes on. The file tools work only inside the workspace.
 | `:memory <bot> [query]` | The bot's notes and the notes shared with its group. |
 | `:newbot <name>` / `:newgroup <name>` | Create a bot or a group. |
 | `:add`, `:remove`, `:mode`, `:admin` | Change a group. |
-| `:rmbot <bot>` / `:rmgroup <group>` | Delete, after `yes`. |
+| `:rmbot <bot>` / `:rmgroup <group>` | Delete, after `yes`. A bot's own direct chat is deleted with the bot. |
 | `:help`, `:quit` | Leave or list the commands. |
 | `<text>` | Send the text to the last group and bot. |
 
