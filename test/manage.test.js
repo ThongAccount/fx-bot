@@ -103,6 +103,8 @@ test(':mode changes the reply mode', async (t) => {
 
 test(':rmgroup deletes the group after yes, and does nothing without it', async (t) => {
   const { data } = await setup(t)
+  // A second real group stays, so the last-group guard lets this delete pass.
+  data.createGroup({ name: 'lab', adminBot: 'chief' })
   data.appendMessage('main', 'chief', 'first')
   data.appendMessage('main', 'coder', 'second')
   data.setSessionId('main', 'chief', 'wrun_test0000000001')
@@ -121,7 +123,7 @@ test(':rmgroup deletes the group after yes, and does nothing without it', async 
   assert.equal(plan.apply(), 'deleted group main (members=2 sessions=1 messages=2 notes=1).')
   assert.equal(data.getGroup('main'), null)
   assert.deepEqual(data.listMembers('main'), [])
-  assert.deepEqual(data.groupsForBot('chief'), [])
+  assert.deepEqual(data.groupsForBot('chief'), ['lab'])
   assert.equal(data.getSessionId('main', 'chief'), null)
   assert.equal(data.recentMessages('main', 10).length, 0)
   assert.equal(data.searchMemories({ bot: 'chief', group: 'main', query: 'Friday' }).length, 0)

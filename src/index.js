@@ -19,6 +19,11 @@ const app = await import('./agents.js').catch((error) => {
 const { data, approvals, getAgent, closeAgents } = app
 
 let last = null // { group, bot } of the last prompt
+// The turn this process is running right now, per group, so :rmbot and
+// :rmgroup refuse while a turn runs here (src/delete-guards.js). Other
+// processes keep no such record; their pending approvals still refuse,
+// because approval rows live in the store.
+const replRunning = new Set()
 let pending = null // a job that waits for yes: an "all" post, or a delete
 let closing = false
 // An approval the REPL must answer by typing. The prompt loop cannot read a
@@ -167,6 +172,11 @@ function answerApprovalLine(allow) {
 }
 
 async function promptBot(group, bot, message, run = {}) {
+  replRunning.add(group)
+  try { return await promptBotInner(group, bot, message, run) } finally { replRunning.delete(group) }
+}
+
+async function promptBotInner(group, bot, message, run = {}) {
   checkGroup(group)
   const botRow = checkBot(bot)
   last = { group, bot }
@@ -447,7 +457,7 @@ async function handle(line) {
         out('Usage: :rmbot <bot>')
         return
       }
-      askDelete(deleteBotPlan(data, bot, { sessions: sessionsDir() }))
+      askDelete(deleteBotPlan(data, bot, { sessions: sessionsDir(), runningGroups: replRunning }))
       break
     }
     case ':rmgroup': {
@@ -456,7 +466,7 @@ async function handle(line) {
         out('Usage: :rmgroup <group>')
         return
       }
-      askDelete(deleteGroupPlan(data, group))
+      askDelete(deleteGroupPlan(data, group, { runningGroups: replRunning }))
       break
     }
     case ':schedules':

@@ -5,6 +5,12 @@
 // manage_group enforces. Each function returns one line to print: either what
 // changed or why it was refused. Nothing here throws for a normal refusal.
 
+// Called with the shared delete guards (src/delete-guards.js): the window
+// endpoints and these plans refuse with the same sentences. The caller
+// passes the running groups it knows (its own turns); the approval rows
+// are in the store, so the guard reads them itself.
+import { botDeleteRefusal, groupDeleteRefusal, lastGroupRefusal } from './delete-guards.js'
+
 function fail(line) {
   return { line, apply: null }
 }
@@ -120,7 +126,7 @@ export function listSchedules(data) {
  * the bot is always its admin, and deleting the bot removes it with the bot,
  * so it never counts here.
  */
-export function deleteBotPlan(data, botName, { sessions }) {
+export function deleteBotPlan(data, botName, { sessions, runningGroups = new Set() }) {
   const bot = data.getBot(botName)
   if (!bot) return fail(`no such bot "${botName}"`)
 
@@ -131,6 +137,9 @@ export function deleteBotPlan(data, botName, { sessions }) {
   if (led.length > 0) {
     return fail(`cannot delete ${bot.name}: it is the admin of ${led.join(', ')}. Set a new admin first.`)
   }
+
+  const refused = botDeleteRefusal(data, bot.name, runningGroups)
+  if (refused) return fail(refused)
 
   const seen = data.botFootprint(bot.name)
   return {
@@ -143,9 +152,14 @@ export function deleteBotPlan(data, botName, { sessions }) {
   }
 }
 
-export function deleteGroupPlan(data, groupName) {
+export function deleteGroupPlan(data, groupName, { runningGroups = new Set() } = {}) {
   const group = data.getGroup(groupName)
   if (!group) return fail(`no such group "${groupName}"`)
+
+  const lastGroup = lastGroupRefusal(data, group.name)
+  if (lastGroup) return fail(lastGroup)
+  const running = groupDeleteRefusal(data, group.name, runningGroups)
+  if (running) return fail(running)
 
   const seen = data.groupFootprint(group.name)
   return {

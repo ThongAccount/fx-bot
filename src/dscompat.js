@@ -6,6 +6,7 @@
 // It does not use DS Bot's backend or DeepSeek Harness.
 
 import { approvalCard } from './approvals.js'
+import { botDeleteRefusal, groupDeleteRefusal, lastGroupRefusal } from './delete-guards.js'
 import { newTurnId } from './context.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
@@ -818,15 +819,17 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     return roomEntry(data, group)
   }
 
-  // A turn is running in this group when its record is still in the map and
-  // has not finished. A finished record kept only for its error or stopped
-  // line is not working, so it never blocks a delete.
-  const hasRunningTurn = (group) => {
-    const current = turns.get(group)
-    return current !== undefined && current.phase !== 'done' && current.phase !== 'error' && current.phase !== 'stopped'
-  }
+  // The running-turn facts the shared delete guards read: this process's
+  // groups with a turn still running (a finished record kept only for its
+  // error or stopped line is not working). The REPL passes the same shape
+  // from its own turn, so both paths refuse with the same sentences.
+  const runningGroups = () => new Set(
+    [...turns.entries()]
+      .filter(([, turn]) => turn.phase !== 'done' && turn.phase !== 'error' && turn.phase !== 'stopped')
+      .map(([group]) => group),
+  )
 
-  const pendingApprovalForBot = (bot) => data.pendingApprovals().some((row) => row.bot === bot)
+  const hasRunningTurn = (group) => runningGroups().has(group)
 
   function stopBotIn(group, bot) {
     stoppedBots.add(botTurnKey(group, bot))
@@ -863,20 +866,13 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     return names.length
   }
 
-  const visibleGroups = () => data.listGroups().filter((group) => !group.name.startsWith('dm-'))
-
   function deleteBot(body) {
     const id = botNameOf(body.id)
     if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
     const bot = data.getBot(id)
     if (!bot) throw fail('bot/not-found', `no such bot "${id}"`)
-    const runningGroups = data.groupsForBot(id).filter((group) => hasRunningTurn(group))
-    if (runningGroups.length > 0) {
-      throw fail('bot/refused', `cannot delete ${id} while its turn is running in ${runningGroups.join(', ')}. Stop the turn first or wait for it to finish.`)
-    }
-    if (pendingApprovalForBot(id)) {
-      throw fail('bot/refused', `cannot delete ${id} while an approval is waiting for your answer. Allow or reject it first.`)
-    }
+    const refused = botDeleteRefusal(data, id, runningGroups())
+    if (refused) throw fail('bot/refused', refused)
     if (bot.main === true) {
       const others = data.listBots().filter((row) => row.name !== id)
       if (others.length > 0) data.setBotMain(others[0].name, true)
@@ -919,15 +915,12 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     const group = data.getGroup(id)
     if (!group) throw fail('bot/not-found', `no such group "${id}"`)
     // A `dm-` group is one bot's own chat, never a room the user made, so the
-    // last-group rule does not protect it: deleting it may leave zero groups
-    // on a fresh home, and the roster already copes with no rooms. A new
-    // direct chat simply makes its `dm-` group again on the next send.
-    if (!id.startsWith('dm-') && visibleGroups().length <= 1) {
-      throw fail('bot/refused', 'cannot delete the last group')
-    }
-    if (hasRunningTurn(id)) {
-      throw fail('bot/refused', `cannot delete ${id} while a turn is running in it. Stop the turn first or wait for it to finish.`)
-    }
+    // last-group rule does not protect it. The shared guard in
+    // src/delete-guards.js carries the detail.
+    const lastGroup = lastGroupRefusal(data, id)
+    if (lastGroup) throw fail('bot/refused', lastGroup)
+    const running = groupDeleteRefusal(data, id, runningGroups())
+    if (running) throw fail('bot/refused', running)
     try { data.deleteGroup(id) } catch (error) { throw storeError(error) }
     turns.delete(id)
     bump()
