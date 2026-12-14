@@ -876,6 +876,27 @@ export function openData({ file }) {
     deleteBot(name) {
       assertName(name, 'bot')
       const footprint = data.botFootprint(name)
+      // A bot's own chat is the group `dm-<name>` (see dscompat ensureDmGroup).
+      // It goes with the bot, or it would block the delete for ever: the bot
+      // is its admin and the user cannot hand that admin to anyone else.
+      // Deleting a group drops the same rows deleteGroup drops, plus the
+      // group row itself; the bot's own rows in other groups are dropped by
+      // the bot deletes below.
+      const ownChat = `dm-${name}`
+      if (readGroup.get(ownChat)) {
+        dropGroupMembers.run(ownChat)
+        dropGroupSessions.run(ownChat)
+        dropGroupMessages.run(ownChat)
+        dropGroupToolCalls.run(ownChat)
+        dropChatPart.run(ownChat)
+        dropGroupMemories.run(ownChat)
+        dropGroupMemoryChanges.run(ownChat)
+        dropGroupTasks.run(ownChat)
+        dropGroupSchedules.run(ownChat)
+        dropGroupPermissions.run(ownChat)
+        dropGroupApprovals.run(ownChat)
+        dropGroup.run(ownChat)
+      }
       dropBotMembers.run(name)
       dropBotSessions.run(name)
       dropBotMemories.run(name)

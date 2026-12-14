@@ -114,14 +114,19 @@ export function listSchedules(data) {
   return lines.join('\n')
 }
 
-/** A bot that leads a group would leave it without an admin, so that is refused. */
+/**
+ * A bot that leads a real group would leave it without an admin, so that is
+ * refused. The bot's own chat (`dm-<bot>`) is not a real group: it is hidden,
+ * the bot is always its admin, and deleting the bot removes it with the bot,
+ * so it never counts here.
+ */
 export function deleteBotPlan(data, botName, { sessions }) {
   const bot = data.getBot(botName)
   if (!bot) return fail(`no such bot "${botName}"`)
 
   const led = data
     .listGroups()
-    .filter((group) => group.adminBot === bot.name)
+    .filter((group) => group.adminBot === bot.name && group.name !== `dm-${bot.name}`)
     .map((group) => group.name)
   if (led.length > 0) {
     return fail(`cannot delete ${bot.name}: it is the admin of ${led.join(', ')}. Set a new admin first.`)

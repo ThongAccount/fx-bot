@@ -912,7 +912,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (id === '') throw fail('bot/invalid', 'room id must not be empty')
     const group = data.getGroup(id)
     if (!group) throw fail('bot/not-found', `no such group "${id}"`)
-    if (visibleGroups().length <= 1) {
+    // A `dm-` group is one bot's own chat, never a room the user made, so the
+    // last-group rule does not protect it: deleting it may leave zero groups
+    // on a fresh home, and the roster already copes with no rooms. A new
+    // direct chat simply makes its `dm-` group again on the next send.
+    if (!id.startsWith('dm-') && visibleGroups().length <= 1) {
       throw fail('bot/refused', 'cannot delete the last group')
     }
     if (hasRunningTurn(id)) {
