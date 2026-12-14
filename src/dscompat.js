@@ -664,6 +664,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (!current || current.turnId !== turnId) return
     const entry = current.bots.find((item) => item.botId === bot)
     if (!entry) return
+    if (phase !== 'stopped' && phase !== 'error') touchRunningTurn(group, [bot], turnId)
     if (phase === 'tool') {
       entry.phase = 'tool'
       entry.tool = typeof status.tool === 'string' && status.tool !== '' ? status.tool : null
@@ -819,17 +820,47 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     return roomEntry(data, group)
   }
 
-  // The running-turn facts the shared delete guards read: this process's
-  // groups with a turn still running (a finished record kept only for its
-  // error or stopped line is not working). The REPL passes the same shape
-  // from its own turn, so both paths refuse with the same sentences.
-  const runningGroups = () => new Set(
-    [...turns.entries()]
-      .filter(([, turn]) => turn.phase !== 'done' && turn.phase !== 'error' && turn.phase !== 'stopped')
-      .map(([group]) => group),
-  )
+  // The running-turn facts the shared delete guards read. Live turns are
+  // rows in the store (see `recordRunningTurn` below), so this reads them
+  // and every process sees the same turns. The in-process turn map is a
+  // fallback for a store without those rows, and keeps a turn visible in
+  // the first instant before its row is written.
+  const runningGroups = () => {
+    const groups = new Set(
+      typeof data.runningTurns === 'function' ? data.runningTurns().map((row) => row.group) : [],
+    )
+    for (const [group, turn] of turns) {
+      if (turn.phase !== 'done' && turn.phase !== 'error' && turn.phase !== 'stopped') groups.add(group)
+    }
+    return groups
+  }
 
   const hasRunningTurn = (group) => runningGroups().has(group)
+
+  // Record this turn in the store, one row per bot, so the REPL delete
+  // plans refuse it too. The rows are touched on every progress note and
+  // on a timer while the turn runs (so a long, quiet turn is never stale),
+  // and removed when the turn ends, fails or is stopped. A store without
+  // the running-turn rows (an old test stub) simply keeps no record.
+  const canRecordTurns = typeof data.startRunningTurn === 'function'
+  const recordRunningTurn = (group, bots, turnId) => {
+    if (!canRecordTurns) return
+    for (const bot of bots) {
+      try { data.startRunningTurn({ group, bot, turnId }) } catch { /* a closed store */ }
+    }
+  }
+  const touchRunningTurn = (group, bots, turnId) => {
+    if (!canRecordTurns || typeof data.touchRunningTurn !== 'function') return
+    for (const bot of bots) {
+      try { data.touchRunningTurn({ group, bot, turnId }) } catch { /* a closed store */ }
+    }
+  }
+  const forgetRunningTurn = (group, bots, turnId) => {
+    if (!canRecordTurns || typeof data.endRunningTurn !== 'function') return
+    for (const bot of bots) {
+      try { data.endRunningTurn({ group, bot, turnId }) } catch { /* a closed store */ }
+    }
+  }
 
   function stopBotIn(group, bot) {
     stoppedBots.add(botTurnKey(group, bot))
@@ -849,6 +880,10 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         noteProgress()
       }
     }
+    // The store row goes now, so a delete from either front end is free
+    // as soon as the turn is stopped, not only when the run unwinds.
+    const stopping = turns.get(group)
+    if (stopping) forgetRunningTurn(group, [bot], stopping.turnId)
     // A pending approval would hold the turn open after the abort. Denying
     // it through the approvals service ends the wait the same way close
     // does, and the row stays decided rather than waiting forever.
@@ -871,7 +906,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
     const bot = data.getBot(id)
     if (!bot) throw fail('bot/not-found', `no such bot "${id}"`)
-    const refused = botDeleteRefusal(data, id, runningGroups())
+    const refused = botDeleteRefusal(data, id)
     if (refused) throw fail('bot/refused', refused)
     if (bot.main === true) {
       const others = data.listBots().filter((row) => row.name !== id)
@@ -919,7 +954,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     // src/delete-guards.js carries the detail.
     const lastGroup = lastGroupRefusal(data, id)
     if (lastGroup) throw fail('bot/refused', lastGroup)
-    const running = groupDeleteRefusal(data, id, runningGroups())
+    const running = groupDeleteRefusal(data, id)
     if (running) throw fail('bot/refused', running)
     try { data.deleteGroup(id) } catch (error) { throw storeError(error) }
     turns.delete(id)
@@ -1803,6 +1838,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       next: bots.slice(),
       bots: bots.map((bot) => ({ botId: bot, phase: 'thinking', tool: null })),
     })
+    recordRunningTurn(group, bots, turnId)
+    // A long turn may sit quiet (one slow model call) for longer than the
+    // stale limit, so keep its rows fresh while it runs.
+    const keepAlive = setInterval(() => touchRunningTurn(group, bots, turnId), 60_000)
+    keepAlive.unref?.()
     noteProgress()
     const task = (async () => {
       const replied = new Set()
@@ -1861,6 +1901,10 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         if (current && current.turnId === turnId && current.bots.length > 0) current.phase = 'error'
         emitFeed('error', { code: 'bot/error', message: error?.message ?? String(error) })
       } finally {
+        clearInterval(keepAlive)
+        // The store rows go with the turn, however it ended: done, failed
+        // or stopped. The error/stopped record stays in the map as before.
+        forgetRunningTurn(group, bots, turnId)
         // The record exactly as it stands at the end, and the bots that
         // never answered: the one completion a surface (the plain page's
         // reply stream) ends its wait on, so it fires once however the
@@ -2249,6 +2293,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       feedListeners.clear()
       listeners.clear()
       turnListeners.clear()
+      for (const [group, turn] of [...turns.entries()]) forgetRunningTurn(group, turn.bots.map((entry) => entry.botId), turn.turnId)
       turns.clear()
       // Closing the window process denies every waiter, so no turn hangs
       // forever on a dead process. The pending rows stay in the store, so

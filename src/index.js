@@ -19,11 +19,11 @@ const app = await import('./agents.js').catch((error) => {
 const { data, approvals, getAgent, closeAgents } = app
 
 let last = null // { group, bot } of the last prompt
-// The turn this process is running right now, per group, so :rmbot and
-// :rmgroup refuse while a turn runs here (src/delete-guards.js). Other
-// processes keep no such record; their pending approvals still refuse,
-// because approval rows live in the store.
-const replRunning = new Set()
+// The REPL turn this process writes and touches in the store (see
+// promptBot below), so :rmbot and :rmgroup refuse while it runs here and
+// a window turn in the other process refuses them too: both read the
+// running-turn rows in src/data.js through src/delete-guards.js.
+let replTurn = null // { turnId, rows: [{ group, bot }], timer }
 let pending = null // a job that waits for yes: an "all" post, or a delete
 let closing = false
 // An approval the REPL must answer by typing. The prompt loop cannot read a
@@ -172,8 +172,22 @@ function answerApprovalLine(allow) {
 }
 
 async function promptBot(group, bot, message, run = {}) {
-  replRunning.add(group)
-  try { return await promptBotInner(group, bot, message, run) } finally { replRunning.delete(group) }
+  const turnId = typeof run.turnId === 'string' && run.turnId !== '' ? run.turnId : newTurnId()
+  const rows = [{ group, bot }]
+  // The store row is what the delete guards read, here and in the window.
+  // It is touched on a timer so a long, quiet turn never reads as stale,
+  // and removed in the finally below however the turn ends.
+  try { data.startRunningTurn({ group, bot, turnId }) } catch { /* an older store */ }
+  const timer = setInterval(() => {
+    try { data.touchRunningTurn({ group, bot, turnId }) } catch { /* a closed store */ }
+  }, 60_000)
+  timer.unref?.()
+  replTurn = { turnId, rows, timer }
+  try { return await promptBotInner(group, bot, message, { ...run, turnId }) } finally {
+    clearInterval(timer)
+    if (replTurn?.turnId === turnId) replTurn = null
+    try { data.endRunningTurn({ group, bot, turnId }) } catch { /* a closed store */ }
+  }
 }
 
 async function promptBotInner(group, bot, message, run = {}) {
@@ -457,7 +471,7 @@ async function handle(line) {
         out('Usage: :rmbot <bot>')
         return
       }
-      askDelete(deleteBotPlan(data, bot, { sessions: sessionsDir(), runningGroups: replRunning }))
+      askDelete(deleteBotPlan(data, bot, { sessions: sessionsDir() }))
       break
     }
     case ':rmgroup': {
@@ -466,7 +480,7 @@ async function handle(line) {
         out('Usage: :rmgroup <group>')
         return
       }
-      askDelete(deleteGroupPlan(data, group, { runningGroups: replRunning }))
+      askDelete(deleteGroupPlan(data, group))
       break
     }
     case ':schedules':
@@ -495,6 +509,12 @@ async function shutdown(code = 0) {
   if (closing) return
   closing = true
   try {
+    if (replTurn) {
+      for (const row of replTurn.rows) {
+        try { data.endRunningTurn({ ...row, turnId: replTurn.turnId }) } catch { /* a closed store */ }
+      }
+      replTurn = null
+    }
     await closeAgents()
     data.close()
   } finally {

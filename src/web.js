@@ -671,6 +671,9 @@ async function main() {
     import('./engine.js'),
   ])
   const run = (turn) => askTurn({ data, getAgent, ...turn })
+  // A running-turn row from an earlier run belongs to a process that is
+  // gone, so clear them all before any turn of this process starts.
+  try { data.clearRunningTurns?.() } catch { /* an older store */ }
   // The window answers the ask: the turn waits on a click, and the feed pull
   // shows the card at once. `onChanged` is set by the compat layer below.
   approvals.setWait((approval) => approvals.waitForAnswer(approval))

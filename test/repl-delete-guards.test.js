@@ -14,10 +14,10 @@ import { deleteBotPlan, deleteGroupPlan } from '../src/manage.js'
  * its turn runs or while an approval waits for it. One check in
  * src/delete-guards.js carries the sentences for both paths.
  *
- * A running turn here is the set the caller passes to the plan — the REPL
- * passes the group of the turn it runs itself; the window passes its own
- * turn map. Approval rows are read from the store, as another process
- * wrote them. Temp folders only, closed before removal (Windows-safe).
+ * A running turn is a row in the store (src/data.js): the process that
+ * runs the turn writes it, and both front ends read it through the shared
+ * guards. Approval rows are read from the store the same way. Temp
+ * folders only, closed before removal (Windows-safe).
  */
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), 'fx-repl-delete-'))
@@ -79,7 +79,8 @@ test(':rmbot refuses while the bot turn runs, and keeps the bot', async (t) => {
   data.addMember('main', 'coder')
   data.createGroup({ name: 'dm-coder', adminBot: 'coder' })
 
-  const running = deleteBotPlan(data, 'coder', { sessions, runningGroups: new Set(['main']) })
+  data.startRunningTurn({ group: 'main', bot: 'coder', turnId: 't-live' })
+  const running = deleteBotPlan(data, 'coder', { sessions })
   assert.equal(
     running.line,
     'cannot delete coder while its turn is running in main. Stop the turn first or wait for it to finish.',
@@ -88,7 +89,8 @@ test(':rmbot refuses while the bot turn runs, and keeps the bot', async (t) => {
   assert.ok(data.getBot('coder'))
   assert.ok(data.getGroup('dm-coder'))
 
-  // The same sentence comes out of the window endpoint for the same facts.
+  // Once the turn ends, the same plan lets the delete through.
+  assert.equal(data.endRunningTurn({ group: 'main', bot: 'coder', turnId: 't-live' }), true)
   const idle = deleteBotPlan(data, 'coder', { sessions })
   assert.match(idle.line, /^delete bot coder\? /)
 })
@@ -126,7 +128,7 @@ test(':rmbot still deletes a bot that is idle, with no waiting approval', async 
   })
   data.decideApproval(ask.id, 'allowed')
 
-  const plan = deleteBotPlan(data, 'coder', { sessions, runningGroups: new Set() })
+  const plan = deleteBotPlan(data, 'coder', { sessions })
   assert.match(plan.line, /^delete bot coder\? /)
   assert.equal(plan.apply(), `deleted bot coder. Its session files stay under ${sessions}.`)
   assert.equal(data.getBot('coder'), null)
@@ -153,7 +155,8 @@ test(':rmgroup refuses while a turn runs in the group', async (t) => {
   data.createGroup({ name: 'main', adminBot: 'chief' })
   data.createGroup({ name: 'lab', adminBot: 'chief' })
 
-  const plan = deleteGroupPlan(data, 'main', { runningGroups: new Set(['main']) })
+  data.startRunningTurn({ group: 'main', bot: 'chief', turnId: 't-live' })
+  const plan = deleteGroupPlan(data, 'main')
   assert.equal(
     plan.line,
     'cannot delete main while a turn is running in it. Stop the turn first or wait for it to finish.',

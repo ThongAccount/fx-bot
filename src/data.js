@@ -28,6 +28,13 @@ const MAX_MEMORY_BYTES = 4 * 1024
 const MAX_TOOL_ARGS_CHARS = 1000
 const MAX_TASK_TEXT_BYTES = 4 * 1024
 const MAX_SCHEDULE_TEXT_BYTES = 16 * 1024
+/**
+ * How long a running-turn row may go without a touch before it counts as
+ * stale. A live turn touches its row on every progress note and on a timer
+ * (see dscompat.js and index.js), so a row older than this belongs to a
+ * process that is gone; it must not block a delete for ever.
+ */
+export const RUNNING_TURN_STALE_MS = 5 * 60 * 1000
 
 function stamp() {
   return new Date().toISOString()
@@ -192,6 +199,15 @@ export function openData({ file }) {
       decided_at TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_status ON approvals (status, id);
+    CREATE TABLE IF NOT EXISTS running_turns (
+      group_name TEXT NOT NULL,
+      bot TEXT NOT NULL,
+      turn_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (group_name, bot, turn_id)
+    );
+    CREATE INDEX IF NOT EXISTS running_turns_by_bot ON running_turns (bot, group_name);
     CREATE TABLE IF NOT EXISTS group_tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       group_name TEXT NOT NULL,
@@ -331,6 +347,7 @@ export function openData({ file }) {
   const dropChatPart = db.prepare('DELETE FROM chat_parts WHERE group_name = ?')
   const renameBotToolCalls = db.prepare('UPDATE group_tool_calls SET bot = ? WHERE bot = ?')
   const renameBotApprovals = db.prepare('UPDATE approvals SET bot = ? WHERE bot = ?')
+  const renameBotRunningTurns = db.prepare('UPDATE running_turns SET bot = ? WHERE bot = ?')
   const renameBotSchedules = db.prepare('UPDATE schedules SET bot = ? WHERE bot = ?')
   const renameBotPermissions = db.prepare('UPDATE tool_permissions SET bot_name = ? WHERE scope = ? AND bot_name = ?')
   const renameBotMessages = db.prepare('UPDATE messages SET author = ? WHERE author = ?')
@@ -352,6 +369,7 @@ export function openData({ file }) {
   const renameGroupTasks = db.prepare('UPDATE group_tasks SET group_name = ? WHERE group_name = ?')
   const renameGroupSchedules = db.prepare('UPDATE schedules SET group_name = ? WHERE group_name = ?')
   const renameGroupPermissions = db.prepare('UPDATE tool_permissions SET group_name = ? WHERE group_name = ?')
+  const renameGroupRunningTurns = db.prepare('UPDATE running_turns SET group_name = ? WHERE group_name = ?')
 
   const insertMember = db.prepare('INSERT OR IGNORE INTO group_members (group_name, bot, joined_at) VALUES (?, ?, ?)')
   const deleteMember = db.prepare('DELETE FROM group_members WHERE group_name = ? AND bot = ?')
@@ -366,6 +384,7 @@ export function openData({ file }) {
   const dropBotMemoryChanges = db.prepare('DELETE FROM memory_changes WHERE bot = ?')
   const dropBotSchedules = db.prepare('DELETE FROM schedules WHERE bot = ?')
   const dropBotPermissions = db.prepare('DELETE FROM tool_permissions WHERE scope = ? AND bot_name = ?')
+  const dropBotRunningTurns = db.prepare('DELETE FROM running_turns WHERE bot = ?')
   const countBotGroups = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE bot = ?')
   const countBotSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE bot = ?')
   const countBotMemories = db.prepare('SELECT COUNT(*) AS n FROM memories WHERE bot = ?')
@@ -381,6 +400,7 @@ export function openData({ file }) {
   const dropGroupTasks = db.prepare('DELETE FROM group_tasks WHERE group_name = ?')
   const dropGroupSchedules = db.prepare('DELETE FROM schedules WHERE group_name = ?')
   const dropGroupPermissions = db.prepare('DELETE FROM tool_permissions WHERE group_name = ?')
+  const dropGroupRunningTurns = db.prepare('DELETE FROM running_turns WHERE group_name = ?')
   const countGroupMembers = db.prepare('SELECT COUNT(*) AS n FROM group_members WHERE group_name = ?')
   const countGroupSessions = db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE group_name = ?')
   const countGroupMessages = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ?')
@@ -443,6 +463,19 @@ export function openData({ file }) {
   )
   const readApprovalById = db.prepare('SELECT id, group_name, bot, turn_id, name, args, status, created_at FROM approvals WHERE id = ?')
   const decideApprovalRow = db.prepare("UPDATE approvals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
+
+  const insertRunningTurn = db.prepare(`
+    INSERT INTO running_turns (group_name, bot, turn_id, started_at, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (group_name, bot, turn_id) DO UPDATE SET
+      started_at = excluded.started_at,
+      updated_at = excluded.updated_at
+  `)
+  const readRunningTurns = db.prepare('SELECT group_name, bot, turn_id, started_at, updated_at FROM running_turns ORDER BY group_name, bot, turn_id')
+  const touchRunningTurnRow = db.prepare('UPDATE running_turns SET updated_at = ? WHERE group_name = ? AND bot = ? AND turn_id = ?')
+  const dropRunningTurnRow = db.prepare('DELETE FROM running_turns WHERE group_name = ? AND bot = ? AND turn_id = ?')
+  const dropAllRunningTurns = db.prepare('DELETE FROM running_turns')
+  const dropStaleRunningTurns = db.prepare('DELETE FROM running_turns WHERE updated_at < ?')
+  const dropRunningTurnsFor = db.prepare('DELETE FROM running_turns WHERE group_name = ? AND bot = ?')
 
   const insertGroupTask = db.prepare('INSERT INTO group_tasks (group_name, task_id, text, state, created_at) VALUES (?, ?, ?, ?, ?)')
   const readGroupTasks = db.prepare('SELECT id, group_name, task_id, text, state, created_at FROM group_tasks WHERE group_name = ? ORDER BY id')
@@ -707,6 +740,7 @@ export function openData({ file }) {
         renameBotMemoryChanges.run(changes.name, name)
         renameBotToolCalls.run(changes.name, name)
         renameBotApprovals.run(changes.name, name)
+        renameBotRunningTurns.run(changes.name, name)
         renameBotSchedules.run(changes.name, name)
         renameBotPermissions.run(changes.name, 'bot', name)
         renameBotMessages.run(changes.name, name)
@@ -788,6 +822,7 @@ export function openData({ file }) {
       renameGroupMessages.run(nextName, name)
       renameGroupToolCalls.run(nextName, name)
       renameGroupApprovals.run(nextName, name)
+      renameGroupRunningTurns.run(nextName, name)
       renameGroupMemories.run(nextName, name)
       renameGroupMemoryChanges.run(nextName, name)
       renameGroupTasks.run(nextName, name)
@@ -909,6 +944,7 @@ export function openData({ file }) {
         dropGroupApprovals.run(ownChat)
         dropGroup.run(ownChat)
       }
+      dropBotRunningTurns.run(name)
       dropBotMembers.run(name)
       dropBotSessions.run(name)
       dropBotMemories.run(name)
@@ -949,6 +985,7 @@ export function openData({ file }) {
       dropGroupSchedules.run(name)
       dropGroupPermissions.run(name)
       dropGroupApprovals.run(name)
+      dropGroupRunningTurns.run(name)
       dropGroup.run(name)
       return footprint
     },
@@ -1011,6 +1048,77 @@ export function openData({ file }) {
       const result = decideApprovalRow.run(status, stamp(), id)
       if (result.changes === 0) return null
       return data.getApproval(id)
+    },
+
+    /**
+     * Running turns, recorded in the store so every process sees them.
+     *
+     * The web process writes a row when a window turn starts; the REPL
+     * writes one for its own turn. Each row names the group, the bot and
+     * the turn id, and the time it was last touched. The owning process
+     * touches the row while the turn runs and removes it when the turn
+     * ends, fails or is stopped. The shared delete guards
+     * (src/delete-guards.js) read these rows, so a delete from either
+     * front end is refused the same way.
+     *
+     * One row per (group, bot, turn id): a group turn with several bots
+     * gets a row per bot, and the same bot in two groups gets two rows.
+     */
+    /** Record that this turn is running now. Re-recording refreshes the times. */
+    startRunningTurn({ group, bot, turnId, at = null }) {
+      assertName(group, 'group')
+      assertName(bot, 'bot')
+      if (typeof turnId !== 'string' || turnId === '') throw new Error('turnId must be a non-empty string')
+      const when = at ?? stamp()
+      insertRunningTurn.run(group, bot, turnId, when, when)
+      return { group, bot, turnId, startedAt: when, updatedAt: when }
+    },
+
+    /** Mark a running turn as still alive at `at` (now by default). Missing rows stay missing. */
+    touchRunningTurn({ group, bot, turnId, at = null }) {
+      assertName(group, 'group')
+      assertName(bot, 'bot')
+      if (typeof turnId !== 'string' || turnId === '') return false
+      return touchRunningTurnRow.run(at ?? stamp(), group, bot, turnId).changes > 0
+    },
+
+    /**
+     * Forget one running turn. Called when the turn ends, fails or is
+     * stopped. Returns true when a row was removed. With no turn id it
+     * removes every row for that (group, bot) pair.
+     */
+    endRunningTurn({ group, bot, turnId = null }) {
+      assertName(group, 'group')
+      assertName(bot, 'bot')
+      if (turnId === null || turnId === undefined || turnId === '') {
+        return dropRunningTurnsFor.run(group, bot).changes > 0
+      }
+      return dropRunningTurnRow.run(group, bot, String(turnId)).changes > 0
+    },
+
+    /**
+     * The running turns the store knows, oldest start first. A row whose
+     * `updatedAt` is older than the stale limit is left out (and removed),
+     * so a dead process cannot block a delete for ever. `now` can be
+     * given to ask as of one time; `staleMs` changes the limit.
+     */
+    runningTurns({ now = null, staleMs = RUNNING_TURN_STALE_MS } = {}) {
+      const at = now ?? new Date()
+      const limit = Number.isFinite(Number(staleMs)) && Number(staleMs) >= 0 ? Number(staleMs) : RUNNING_TURN_STALE_MS
+      const cutoff = new Date(at.getTime() - limit).toISOString()
+      dropStaleRunningTurns.run(cutoff)
+      return readRunningTurns.all().map((row) => ({
+        group: row.group_name,
+        bot: row.bot,
+        turnId: row.turn_id,
+        startedAt: row.started_at,
+        updatedAt: row.updated_at,
+      }))
+    },
+
+    /** Remove every running-turn row. Call on start-up: a row from a past run is never live. */
+    clearRunningTurns() {
+      dropAllRunningTurns.run()
     },
 
     /** group null means the note is private to that bot. */

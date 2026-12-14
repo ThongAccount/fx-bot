@@ -6,9 +6,9 @@
 // changed or why it was refused. Nothing here throws for a normal refusal.
 
 // Called with the shared delete guards (src/delete-guards.js): the window
-// endpoints and these plans refuse with the same sentences. The caller
-// passes the running groups it knows (its own turns); the approval rows
-// are in the store, so the guard reads them itself.
+// endpoints and these plans refuse with the same sentences. Running-turn
+// and approval rows are in the store, so each guard reads them itself and
+// a turn in the other process still refuses the delete here.
 import { botDeleteRefusal, groupDeleteRefusal, lastGroupRefusal } from './delete-guards.js'
 
 function fail(line) {
@@ -126,7 +126,7 @@ export function listSchedules(data) {
  * the bot is always its admin, and deleting the bot removes it with the bot,
  * so it never counts here.
  */
-export function deleteBotPlan(data, botName, { sessions, runningGroups = new Set() }) {
+export function deleteBotPlan(data, botName, { sessions }) {
   const bot = data.getBot(botName)
   if (!bot) return fail(`no such bot "${botName}"`)
 
@@ -138,7 +138,7 @@ export function deleteBotPlan(data, botName, { sessions, runningGroups = new Set
     return fail(`cannot delete ${bot.name}: it is the admin of ${led.join(', ')}. Set a new admin first.`)
   }
 
-  const refused = botDeleteRefusal(data, bot.name, runningGroups)
+  const refused = botDeleteRefusal(data, bot.name)
   if (refused) return fail(refused)
 
   const seen = data.botFootprint(bot.name)
@@ -152,13 +152,13 @@ export function deleteBotPlan(data, botName, { sessions, runningGroups = new Set
   }
 }
 
-export function deleteGroupPlan(data, groupName, { runningGroups = new Set() } = {}) {
+export function deleteGroupPlan(data, groupName) {
   const group = data.getGroup(groupName)
   if (!group) return fail(`no such group "${groupName}"`)
 
   const lastGroup = lastGroupRefusal(data, group.name)
   if (lastGroup) return fail(lastGroup)
-  const running = groupDeleteRefusal(data, group.name, runningGroups)
+  const running = groupDeleteRefusal(data, group.name)
   if (running) return fail(running)
 
   const seen = data.groupFootprint(group.name)

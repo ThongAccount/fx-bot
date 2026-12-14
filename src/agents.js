@@ -19,6 +19,10 @@ export const workDir = prepareWorkDir({ fxHome: home })
 
 export const data = openData({ file: join(home, 'bot', 'bot.db') })
 
+// Rows for turns a past process ran are never live again; drop them now.
+// A turn this process starts writes fresh rows (see src/index.js).
+try { data.clearRunningTurns() } catch { /* an older store */ }
+
 // First run only: bots and groups start as rows in SQL, not as repo files.
 seedTeam(data)
 
