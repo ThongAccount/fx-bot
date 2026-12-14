@@ -111,7 +111,7 @@ function storeHttp(error) {
   if (error?.status) return error
   const message = error?.message ?? 'the request failed'
   if (/no such (bot|group)/.test(message)) return httpError(404, message)
-  if (/already exists/.test(message)) return httpError(409, message)
+  if (/already exists/.test(message) || /already named/.test(message)) return httpError(409, message)
   return httpError(400, message)
 }
 

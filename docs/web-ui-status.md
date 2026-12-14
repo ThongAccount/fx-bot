@@ -58,8 +58,13 @@ still apply.
 
 Creating and editing: the sidebar `New…` button and the palette rows open New
 chat, which creates a bot (name, optional model, optional instructions; empty
-model follows `FX_MODEL`) or a group (admin first, then members, optional
-name). The details panel has a rename field (save on blur) and a settings
+ model follows `FX_MODEL`) or a group (admin first, then members, optional
+ name). A bot and a group may not share one name, because the window gives
+ both the same id when they do. A typed name that the other side has is
+ refused. With no group name, fx-bot derives one — for a group of bot `temp`
+ it is `temp-group`, then `temp-group-2` — and it is never a bot name or a
+ `dm-` name. A bot's own direct chat (`dm-<bot>`) is hidden and is not a
+ group for this rule. The details panel has a rename field (save on blur) and a settings
 entry (gear): the bot form edits name, model and instructions; the group form
 edits name, members (add/remove) and admin, and keeps the Who answers control.
 The group detail shows its members and the reply mode; the reply mode itself

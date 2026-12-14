@@ -121,7 +121,7 @@ goes on. The file tools work only inside the workspace.
 | `:post <group> <bot> <message>` | Send straight to one bot's session. |
 | `:history <group> <bot>` | The stored conversation and its tool calls. |
 | `:memory <bot> [query]` | The bot's notes and the notes shared with its group. |
-| `:newbot <name>` / `:newgroup <name>` | Create a bot or a group. |
+| `:newbot <name>` / `:newgroup <name>` | Create a bot or a group. A bot and a group may not share one name. |
 | `:add`, `:remove`, `:mode`, `:admin` | Change a group. |
 | `:rmbot <bot>` / `:rmgroup <group>` | Delete, after `yes`. A bot's own direct chat is deleted with the bot. |
 | `:help`, `:quit` | Leave or list the commands. |

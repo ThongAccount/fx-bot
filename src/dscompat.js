@@ -709,7 +709,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   function storeError(error) {
     const message = error?.message ?? String(error)
     if (/no such (bot|group)/.test(message)) return fail('bot/not-found', message)
-    if (/already exists/.test(message)) return fail('bot/refused', message)
+    if (/already exists/.test(message) || /already named/.test(message)) return fail('bot/refused', message)
     return fail('bot/invalid', message)
   }
 
@@ -757,11 +757,12 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32)
     const stem = clean === '' ? 'group' : clean
     let candidate = stem
-    let n = 2
-    while (data.getGroup(candidate)) {
-      const suffix = `-${n}`
-      candidate = `${stem.slice(0, 32 - suffix.length)}${suffix}`
-      n += 1
+    let step = 0
+    while (data.getBot(candidate) || candidate.startsWith('dm-') || data.getGroup(candidate)) {
+      step += 1
+      // Prefer a readable name first: `temp-group`, then `temp-group-2`.
+      const suffix = step === 1 ? '-group' : `-group-${step}`
+      candidate = `${stem.slice(0, Math.max(0, 32 - suffix.length))}${suffix}`
     }
     return candidate
   }
@@ -772,6 +773,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (admin === '') throw fail('bot/invalid', 'a group needs an admin bot')
     const typed = botNameOf(body.name)
     // A name the user typed must be free; only a derived one is made unique.
+    // The store refuses a typed name that a bot already has; this pre-check
+    // keeps one clear sentence for a typed group name.
+    if (typed !== '' && data.getBot(typed)) {
+      throw fail('bot/refused', `cannot create group "${typed}": a bot is already named ${typed}`)
+    }
     if (typed !== '' && data.getGroup(typed)) throw fail('bot/refused', `group "${typed}" already exists`)
     let group
     try {

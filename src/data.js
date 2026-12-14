@@ -673,6 +673,9 @@ export function openData({ file }) {
       checkText(instructions, 'instructions', MAX_INSTRUCTIONS_BYTES)
       const cleanModel = checkModel(model)
       if (readBot.get(name)) throw new Error(`bot "${name}" already exists`)
+      if (!name.startsWith('dm-') && readGroup.get(name)) {
+        throw new Error(`cannot create bot "${name}": a group is already named ${name}`)
+      }
       const at = stamp()
       insertBot.run(name, instructions, cleanModel, at, at)
       return data.getBot(name)
@@ -690,6 +693,9 @@ export function openData({ file }) {
       if (changes.name !== undefined && changes.name !== name) {
         assertName(changes.name, 'bot')
         if (readBot.get(changes.name)) throw new Error(`bot "${changes.name}" already exists`)
+        if (!changes.name.startsWith('dm-') && readGroup.get(changes.name)) {
+          throw new Error(`cannot rename bot "${name}" to "${changes.name}": a group is already named ${changes.name}`)
+        }
       }
       writeBot.run(instructions, model, stamp(), name)
       if (changes.name !== undefined && changes.name !== name) {
@@ -740,6 +746,9 @@ export function openData({ file }) {
       assertName(adminBot, 'bot')
       const cleanMode = checkReplyMode(replyMode)
       if (readGroup.get(name)) throw new Error(`group "${name}" already exists`)
+      if (name !== `dm-${adminBot}` && readBot.get(name)) {
+        throw new Error(`cannot create group "${name}": a bot is already named ${name}`)
+      }
       if (!readBot.get(adminBot)) throw new Error(`no such bot "${adminBot}"`)
       insertGroup.run(name, adminBot, cleanMode, stamp())
       insertMember.run(name, adminBot, stamp())
@@ -769,6 +778,9 @@ export function openData({ file }) {
       assertName(nextName, 'group')
       if (!readGroup.get(name)) throw new Error(`no such group "${name}"`)
       if (nextName !== name && readGroup.get(nextName)) throw new Error(`group "${nextName}" already exists`)
+      if (nextName !== name && nextName !== `dm-${data.getGroup(name).adminBot}` && readBot.get(nextName)) {
+        throw new Error(`cannot rename group "${name}" to "${nextName}": a bot is already named ${nextName}`)
+      }
       if (nextName === name) return data.getGroup(name)
       renameGroupRow.run(nextName, name)
       renameGroupMembers.run(nextName, name)
@@ -854,7 +866,7 @@ export function openData({ file }) {
       if (!source) throw new Error(`no such bot "${name}"`)
       let candidate = `${name}-copy`.slice(0, 32)
       let n = 2
-      while (readBot.get(candidate)) {
+      while (readBot.get(candidate) || (readGroup.get(candidate) && !candidate.startsWith('dm-'))) {
         const suffix = `-copy-${n}`
         candidate = `${name.slice(0, 32 - suffix.length)}${suffix}`
         n += 1
