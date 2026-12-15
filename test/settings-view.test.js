@@ -60,10 +60,34 @@ test('settings-view endpoint serves the injected view unchanged', async (t) => {
   assert.deepEqual(view, injected)
   assert.equal(view.workspaceDir, '/tmp/ws-x')
   assert.equal(view.webPort, 4321)
+  // The fallback reads the real process.env, so set the variables it reads
+  // to known values for this call and restore the shell values after. This
+  // keeps the test true on a machine that exports FX_HOME and on one that
+  // does not.
+  const savedEnv = new Map()
+  for (const name of ['FX_HOME', 'FX_MODEL', 'FX_WEB_HOST', 'FX_WEB_PORT', 'FX_WORK_DIR', 'FX_SESSIONS_DIR']) {
+    savedEnv.set(name, process.env[name])
+  }
+  t.after(() => {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+  })
+  process.env.FX_HOME = join(dir, 'fx-home-ambient')
+  process.env.FX_MODEL = 'ambient-model'
+  delete process.env.FX_WEB_HOST
+  process.env.FX_WEB_PORT = '4333'
+  delete process.env.FX_WORK_DIR
+  delete process.env.FX_SESSIONS_DIR
   const plain = createCompat({ data, run, workspaceDir: '/tmp/ws-plain' })
   t.after(() => plain.close())
   const fallback = await plain.rpc('settings-view', {})
   assert.equal(fallback.workspaceDir, '/tmp/ws-plain')
-  assert.ok(fallback.dataDir.endsWith(join('.fx')) || fallback.dataDir.includes('fx-home'))
+  assert.equal(fallback.dataDir, join(dir, 'fx-home-ambient'))
+  assert.equal(fallback.defaultModel, 'ambient-model')
+  assert.equal(fallback.webPort, 4333)
+  assert.equal(fallback.webUrl, 'http://127.0.0.1:4333')
   assert.equal(fallback.appVersion, '0.0.1')
+  assert.equal(fallback.libfxVersion, '0.0.20')
 })
