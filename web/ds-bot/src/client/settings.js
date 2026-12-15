@@ -128,37 +128,41 @@ const dshItem = (dsh, id) => h('div', { key: id, className: 'bt-dsh-item', 'data
   dsh.preferences && PREFERENCE_ITEMS.has(id) ? h(SettingsPreferences, { id, preferences: dsh.preferences }) : dsh.renderSlot('settings.general.item', { SelectMenu }, { only: id }))
 const PAGE_ICONS = { ...SETTINGS_ICONS, overview: OverviewIcon, account: PersonIcon, shortcuts: KeyboardIcon, appearance: PaletteIcon, models: SlidersIcon, 'bot-models': LayersIcon, 'local-agents': TerminalIcon, connectors: ConnectorIcon, im: SendIcon, phone: PhoneIcon, api: ApiIcon, capabilities: BlocksIcon, 'deepseek-services': WaveIcon, browser: GlobeIcon, 'web-search': SearchIcon, plugins: PuzzleIcon, computer: MonitorIcon, schedules: ClockIcon, secrets: KeyIcon, privacy: ShieldIcon, feedback: FeedbackIcon, about: InfoIcon }
 
-// What each MEMORY.md holds by default, in characters of entry text.
+// What each MEMORY.md holds by default, in characters of entry text. Empty means no limit (∞).
 const MEMORY_SIZES = [
-  { scope: 'group', label: 'Group memory size', size: 12_000 },
-  { scope: 'bot', label: 'Bot memory size', size: 8_000 },
-  { scope: 'team', label: 'Team memory size', size: 4_000 },
+  { scope: 'group', label: 'Group memory size', size: '' },
+  { scope: 'bot', label: 'Bot memory size', size: '' },
+  { scope: 'team', label: 'Team memory size', size: '' },
 ]
 function MemorySize({ label, value, save, disabled = false }) {
   const [text, setText] = useState(String(value))
   useEffect(() => setText(String(value)), [value])
   const commit = () => {
     if (disabled) return
-    const number = Number(text)
-    if (Number.isInteger(number) && number >= 1_000 && number <= 200_000 && number !== value) save(number)
+    const trimmed = String(text).trim()
+    if (trimmed === '' || trimmed === '∞') { if (value !== '' && value !== null && value !== undefined) save(null); return }
+    const number = Number(trimmed)
+    if (Number.isInteger(number) && number >= 0 && number <= 10000000 && number !== value) save(number)
     else setText(String(value))
   }
-  return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 1_000, max: 200_000, step: 1_000, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
+  return h('input', { className: 'bt-input bt-set-number', type: 'text', inputMode: 'numeric', placeholder: '∞', disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
 // Seconds a Bot's own chat waits for a command before it goes on in the background
-// (host default 5; the host checks the range again).
-const BACKGROUND_AFTER_SEC = 5
+// (host default: empty means no limit, ∞; the host checks the range again).
+const BACKGROUND_AFTER_SEC = ''
 function SecondsField({ label, value, save, disabled = false }) {
   const [text, setText] = useState(String(value))
   useEffect(() => setText(String(value)), [value])
   const commit = () => {
     if (disabled) return
-    const number = Number(text)
-    if (text.trim() !== '' && Number.isInteger(number) && number >= 0 && number <= 600 && number !== value) save(number)
+    const trimmed = String(text).trim()
+    if (trimmed === '' || trimmed === '∞') { if (value !== '' && value !== null && value !== undefined) save(null); return }
+    const number = Number(trimmed)
+    if (Number.isInteger(number) && number >= 0 && number <= 86400 && number !== value) save(number)
     else setText(String(value))
   }
-  return h('input', { className: 'bt-input bt-set-number', type: 'number', min: 0, max: 600, step: 1, disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
+  return h('input', { className: 'bt-input bt-set-number', type: 'text', inputMode: 'numeric', placeholder: '∞', disabled, 'aria-label': label, value: text, onChange: event => setText(event.target.value), onBlur: commit, onKeyDown: event => { if (event.key === 'Enter') event.target.blur() } })
 }
 
 export function GeneralPage({ roster, actions, run, dsh, openAdvanced = 0 }) {

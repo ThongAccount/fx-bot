@@ -69,6 +69,7 @@ export async function* askTurn({ data, getAgent, group, bots, message, turnId = 
         }
       }
       const result = await turn.result
+      try { data.recordUsage({ bot, group, model, usage: result.usage }) } catch { /* usage is best-effort */ }
       logEvent('turn_end', `stopReason=${result.stopReason} bot=${bot} model=${model}`, {})
       if (result.stopReason === 'cancelled' || stoppedHere()) {
         logEvent('error', `message=stopped by the user bot=${bot}`, {})

@@ -167,7 +167,7 @@ test('the bot channel answers HTTP with ok, and a bad endpoint with a code', asy
       const bad = await fetch(`${base}/api/bot`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ endpoint: 'engine-settings-list', payload: {} }),
+        body: JSON.stringify({ endpoint: 'no-such-endpoint-fx', payload: {} }),
       })
       assert.equal(bad.status, 200)
       const error = await bad.json()

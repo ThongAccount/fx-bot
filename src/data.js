@@ -255,6 +255,53 @@ export function openData({ file }) {
     );
     CREATE INDEX IF NOT EXISTS memory_changes_by_bot ON memory_changes (bot, id);
     CREATE INDEX IF NOT EXISTS memory_changes_by_group ON memory_changes (group_name, id);
+    CREATE TABLE IF NOT EXISTS kv_store (
+      name TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS api_tokens (
+      key_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL DEFAULT '',
+      prefix TEXT NOT NULL DEFAULT '',
+      hash TEXT NOT NULL,
+      scopes TEXT NOT NULL DEFAULT '[]',
+      target_scope TEXT NOT NULL DEFAULT 'selected',
+      bot_ids TEXT NOT NULL DEFAULT '[]',
+      room_ids TEXT NOT NULL DEFAULT '[]',
+      private_bot_ids TEXT NOT NULL DEFAULT '[]',
+      paused INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER,
+      max_concurrent INTEGER,
+      rate_limit_per_min INTEGER,
+      last_used_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS api_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_name TEXT NOT NULL DEFAULT '',
+      time INTEGER NOT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      detail TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS usage_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bot TEXT NOT NULL,
+      group_name TEXT,
+      model TEXT NOT NULL,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cache_read_tokens INTEGER,
+      cache_write_tokens INTEGER,
+      reasoning_tokens INTEGER,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS usage_records_by_time ON usage_records (created_at, bot, model);
+    CREATE TABLE IF NOT EXISTS backgrounds (
+      id TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `)
 
   // An older database has messages without turn_id. Add it in place, and leave
@@ -528,6 +575,43 @@ export function openData({ file }) {
     )
   `)
   const countAllMessages = db.prepare('SELECT COUNT(*) AS n FROM messages')
+
+  function apiTokenRow(row) {
+    const json = (v, d) => { try { const p = JSON.parse(v); return Array.isArray(p) ? p : d } catch { return d } }
+    return {
+      keyId: row.key_id,
+      name: row.name,
+      prefix: row.prefix,
+      hash: row.hash,
+      scopes: json(row.scopes, []),
+      targetScope: row.target_scope,
+      botIds: json(row.bot_ids, []),
+      roomIds: json(row.room_ids, []),
+      privateBotIds: json(row.private_bot_ids, []),
+      paused: row.paused === 1,
+      expiresAt: row.expires_at,
+      maxConcurrentRuns: row.max_concurrent,
+      rateLimitPerMin: row.rate_limit_per_min,
+      lastUsedAt: row.last_used_at,
+      createdAt: row.created_at,
+    }
+  }
+
+  const readKv = db.prepare('SELECT value FROM kv_store WHERE name = ?')
+  const writeKv = db.prepare('INSERT INTO kv_store (name, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at')
+  const insertUsage = db.prepare('INSERT INTO usage_records (bot, group_name, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  const readUsage = db.prepare('SELECT * FROM usage_records ORDER BY id DESC LIMIT ?')
+  const insertApiToken = db.prepare('INSERT INTO api_tokens (key_id, name, prefix, hash, scopes, target_scope, bot_ids, room_ids, private_bot_ids, paused, expires_at, max_concurrent, rate_limit_per_min, last_used_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  const readApiToken = db.prepare('SELECT * FROM api_tokens WHERE key_id = ?')
+  const readApiTokens = db.prepare('SELECT * FROM api_tokens ORDER BY created_at DESC, key_id')
+  const writeApiToken = db.prepare('UPDATE api_tokens SET name = ?, scopes = ?, target_scope = ?, bot_ids = ?, room_ids = ?, private_bot_ids = ?, paused = ?, expires_at = ?, max_concurrent = ?, rate_limit_per_min = ? WHERE key_id = ?')
+  const dropApiToken = db.prepare('DELETE FROM api_tokens WHERE key_id = ?')
+  const insertApiAudit = db.prepare('INSERT INTO api_audit (token_name, time, duration_ms, detail) VALUES (?, ?, ?, ?)')
+  const readApiAudit = db.prepare('SELECT * FROM api_audit ORDER BY id DESC LIMIT ?')
+  const countApiAudit = db.prepare('SELECT COUNT(*) AS n FROM api_audit')
+  const dropApiAudit = db.prepare('DELETE FROM api_audit')
+  const writeBackground = db.prepare('INSERT INTO backgrounds (id, data, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, created_at = excluded.created_at')
+  const readBackground = db.prepare('SELECT data FROM backgrounds WHERE id = ?')
   const countAllToolCalls = db.prepare('SELECT COUNT(*) AS n FROM group_tool_calls')
   const countAllApprovals = db.prepare('SELECT COUNT(*) AS n FROM approvals')
   const countAllTurns = db.prepare('SELECT COUNT(DISTINCT turn_id) AS n FROM messages WHERE turn_id IS NOT NULL')
@@ -1305,9 +1389,10 @@ export function openData({ file }) {
   },
 
   /**
-   * Counts the store really has: messages, distinct turns, tool calls and
-   * approvals, in total and per bot and per group. No token numbers: the
-   * store does not keep them. `since` is the first logged activity.
+   * Settings behaviour: fx-bot keeps no token counts, so the shape stays
+   * the same but token slots are the sum of the real usage_records rows
+   * (see recordUsage). With no provider-reported numbers yet, the token
+   * fields are null and callers must not show them as zero usage.
    */
   usageCounts() {
     const num = (row) => Number(row?.n ?? 0)
@@ -1473,6 +1558,108 @@ export function openData({ file }) {
       if (row) return row.effect
     }
     return 'ask'
+  },
+
+  /** A small JSON key/value store for the Settings pages (prefs, phone, api, computer, engine settings). */
+  getKv(name, fallback = null) {
+    const row = readKv.get(String(name))
+    if (!row) return fallback
+    try { return JSON.parse(row.value) } catch { return fallback }
+  },
+
+  setKv(name, value) {
+    writeKv.run(String(name), JSON.stringify(value ?? null), stamp())
+    return value ?? null
+  },
+
+  /** Record one turn's provider-reported usage from libfx (turn.result.usage). Null stays null. */
+  recordUsage({ bot, group = null, model = '', usage = null } = {}) {
+    assertName(bot, 'bot')
+    const num = (v) => (Number.isSafeInteger(v) ? v : null)
+    const u = usage && typeof usage === 'object' ? usage : {}
+    const row = {
+      bot,
+      group: group ?? null,
+      model: typeof model === 'string' && model !== '' ? model : 'unknown',
+      inputTokens: num(u.inputTokens),
+      outputTokens: num(u.outputTokens),
+      cacheReadTokens: num(u.cacheReadTokens),
+      cacheWriteTokens: num(u.cacheWriteTokens),
+      reasoningTokens: num(u.reasoningTokens),
+      createdAt: stamp(),
+    }
+    insertUsage.run(row.bot, row.group, row.model, row.inputTokens, row.outputTokens, row.cacheReadTokens, row.cacheWriteTokens, row.reasoningTokens, row.createdAt)
+    return row
+  },
+
+  /** Real usage rows, oldest first. Each field is null when the provider reported none. */
+  usageRecords({ limit = 10000 } = {}) {
+    const n = Math.min(Math.max(Math.trunc(limit) || 10000, 1), 100000)
+    return readUsage.all(n).reverse().map((row) => ({
+      bot: row.bot,
+      group: row.group_name,
+      model: row.model,
+      inputTokens: row.input_tokens,
+      outputTokens: row.output_tokens,
+      cacheReadTokens: row.cache_read_tokens,
+      cacheWriteTokens: row.cache_write_tokens,
+      reasoningTokens: row.reasoning_tokens,
+      createdAt: row.created_at,
+    }))
+  },
+
+  createApiToken(token) {
+    insertApiToken.run(token.keyId, token.name ?? '', token.prefix ?? '', token.hash, JSON.stringify(token.scopes ?? []), token.targetScope ?? 'selected', JSON.stringify(token.botIds ?? []), JSON.stringify(token.roomIds ?? []), JSON.stringify(token.privateBotIds ?? []), token.paused ? 1 : 0, token.expiresAt ?? null, token.maxConcurrentRuns ?? null, token.rateLimitPerMin ?? null, token.lastUsedAt ?? null, token.createdAt)
+    return data.getApiToken(token.keyId)
+  },
+
+  getApiToken(keyId) {
+    const row = readApiToken.get(String(keyId))
+    return row ? apiTokenRow(row) : null
+  },
+
+  listApiTokens() {
+    return readApiTokens.all().map(apiTokenRow)
+  },
+
+  updateApiToken(keyId, patch = {}) {
+    const current = data.getApiToken(keyId)
+    if (!current) return null
+    const next = { ...current, ...patch }
+    writeApiToken.run(next.name ?? '', JSON.stringify(next.scopes ?? []), next.targetScope ?? 'selected', JSON.stringify(next.botIds ?? []), JSON.stringify(next.roomIds ?? []), JSON.stringify(next.privateBotIds ?? []), next.paused ? 1 : 0, next.expiresAt ?? null, next.maxConcurrentRuns ?? null, next.rateLimitPerMin ?? null, String(keyId))
+    return data.getApiToken(keyId)
+  },
+
+  revokeApiToken(keyId) {
+    return dropApiToken.run(String(keyId)).changes > 0
+  },
+
+  addApiAudit({ tokenName = '', time = Date.now(), durationMs = 0, detail = '' } = {}) {
+    const result = insertApiAudit.run(String(tokenName), Math.trunc(time) || Date.now(), Math.trunc(durationMs) || 0, String(detail ?? ''))
+    return { id: Number(result.lastInsertRowid), tokenName: String(tokenName), time: Math.trunc(time) || Date.now(), durationMs: Math.trunc(durationMs) || 0, detail: String(detail ?? '') }
+  },
+
+  apiAuditEntries({ limit = 50 } = {}) {
+    const n = Math.min(Math.max(Math.trunc(limit) || 50, 1), 500)
+    const rows = readApiAudit.all(n)
+    return { entries: rows.map((row) => ({ tokenName: row.token_name, time: row.time, durationMs: row.duration_ms, detail: row.detail })), total: Number(countApiAudit.get().n) }
+  },
+
+  clearApiAudit() {
+    dropApiAudit.run()
+    return true
+  },
+
+  saveBackground(id, dataUrl) {
+    if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) throw new Error('background id must be 64 hex characters')
+    if (typeof dataUrl !== 'string' || dataUrl === '') throw new Error('background data must be a non-empty string')
+    writeBackground.run(id, dataUrl, stamp())
+    return id
+  },
+
+  getBackground(id) {
+    const row = readBackground.get(String(id))
+    return row ? row.data : null
   },
 
   close() {

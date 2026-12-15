@@ -15,6 +15,9 @@ import { statSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSy
 import { basename, extname, join, relative, sep } from 'node:path'
 import { resolveInside } from './workdir.js'
 import { settingsView } from './settings-view.js'
+import { createHash, randomBytes } from 'node:crypto'
+import { patchAppearance, readAppearance, cleanTheme, cleanBackground, AppearanceError, IMAGE_ID } from '../web/ds-bot/src/shared/appearance.js'
+import { BUILT_IN_THEMES } from '../web/ds-bot/src/shared/theme-palette.js'
 
 const COLOR_COUNT = 8
 const COLORS = ['#7c5cff', '#0f9d8a', '#d4772b', '#2f6fdb', '#c2456b', '#6b8e23', '#8e44ad', '#0e8a9e']
@@ -132,6 +135,7 @@ function botEntry(data, bot) {
     lastAt: row ? ms(row.createdAt) : 0,
     preview: row ? previewOf(row.text) : '',
     capabilities: [],
+    computer: (() => { const c = data.getKv('computer', {}); const per = (c && typeof c === 'object' && c.bots && typeof c.bots === 'object') ? c.bots[bot.name] : null; return per && typeof per === 'object' ? per : { level: 'background', apps: {} } })(),
     packs: [],
     permissions: data.permissionsForBot(bot.name).map((rule) => ({
       scope: rule.scope, group: rule.group, bot: rule.bot, tool: rule.tool, effect: rule.effect,
@@ -211,6 +215,58 @@ export function buildTurnMap(data, turns = {}) {
  * first. A bot that failed carries `phase: 'error'`; a cleared turn leaves
  * the map, so an old window that ignores `turns` keeps working.
  */
+function kvPrefs(data) { const v = data.getKv('prefs', {}); return v && typeof v === 'object' && !Array.isArray(v) ? v : {} }
+function kvSecrets(data) { const v = data.getKv('secrets', []); return Array.isArray(v) ? v : [] }
+function kvModels(data) {
+  const v = data.getKv('models', null)
+  if (Array.isArray(v) && v.length) return v
+  const names = new Set()
+  for (const bot of data.listBots()) { const m = bot.model; if (m) names.add(m) }
+  const hasKey = typeof process.env.FX_MODEL === 'string' && process.env.FX_MODEL.trim() !== ''
+  const out = [...names].map((ref) => ({ ref, name: ref, id: ref, provider: 'fx-bot', providerName: 'fx-bot', needsKey: !hasKey && !names.has(ref) ? false : false }))
+  return out
+}
+function modelList(data, settings) {
+  const view = settings ?? settingsView({ workDir: null })
+  const names = new Set()
+  for (const bot of data.listBots()) { const m = resolvedModel(bot); if (m) names.add(m) }
+  if (view.defaultModel) names.add(view.defaultModel)
+  const hasKey = typeof process.env.OPENAI_API_KEY === 'string' && process.env.OPENAI_API_KEY.trim() !== ''
+  return [...names].map((ref) => ({ ref, name: ref, id: ref, label: ref, provider: 'fx-bot', providerName: 'fx-bot', needsKey: !hasKey }))
+}
+function apiPublic(token) {
+  const { hash, ...rest } = token
+  return rest
+}
+function apiState(data) {
+  const v = data.getKv('api', null)
+  const base = { enabled: false, host: '127.0.0.1', port: 17830, boundPort: null, openaiCompat: true, lanExposed: false, status: 'off', baseUrl: null, mcpUrl: null, openaiUrl: null, tokens: [] }
+  if (!v || typeof v !== 'object') return base
+  return { ...base, ...v, tokens: data.listApiTokens().map(apiPublic) }
+}
+function phoneState(data) {
+  const OFF = 'wss://relay.dsbot.app/v1/link'
+  const base = { mode: 'official', server: OFF, customServer: '', on: false, status: 'off', webSupported: true, tailscale: { useServe: true, servePort: 8443, localPort: 8789, publicUrl: '' }, ssh: { managed: false, target: '', sshPort: 22, identityFile: '', remoteBind: '127.0.0.1', remotePort: 8787, localPort: 8789, publicUrl: '', commands: { localForward: '', reverseForward: '' } }, phones: [], pairing: null }
+  const v = data.getKv('phone', null)
+  if (!v || typeof v !== 'object') return base
+  return { ...base, ...v, tailscale: { ...base.tailscale, ...(v.tailscale ?? {}) }, ssh: { ...base.ssh, ...(v.ssh ?? {}) } }
+}
+function computerState(data) {
+  const v = data.getKv('computer', null)
+  return v && typeof v === 'object' ? v : { enabled: false }
+}
+function diagnosticsEntries(data) {
+  const v = data.getKv('diagnosticsLog', [])
+  return Array.isArray(v) ? v : []
+}
+function pushDiag(data, entry) {
+  const list = diagnosticsEntries(data)
+  list.push({ ...entry, time: entry.time ?? Date.now() })
+  if (list.length > 500) list.splice(0, list.length - 500)
+  data.setKv('diagnosticsLog', list)
+  return list
+}
+
 export function statePayload(data, revision = 1, turns = {}) {
   const bots = data.listBots().map((bot) => botEntry(data, bot))
   const mainBot = bots.find((bot) => bot.main === true) ?? bots[0] ?? null
@@ -248,8 +304,7 @@ export function statePayload(data, revision = 1, turns = {}) {
     closedCards: {},
     btwCards: {},
     sideChats: {},
-    secrets: [],
-    secretStore: {},
+    secrets: kvSecrets(data),
     capabilities: [],
     capabilityStatuses: {},
     imageLimits: {
@@ -260,7 +315,8 @@ export function statePayload(data, revision = 1, turns = {}) {
       maxMessageImageBytes: MAX_STAGE_BATCH_BYTES,
       mediaTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
     },
-    phone: null,
+    phone: data.getKv('phone', null),
+    computer: data.getKv('computer', { enabled: false }),
     secretRequests: {},
     connectorRequests: {},
     mailRequests: {},
@@ -272,11 +328,18 @@ export function statePayload(data, revision = 1, turns = {}) {
     learningSettled: {},
     botTails: {},
     inbox: null,
-    plugins: null,
-    models: [],
-    defaultModel: null,
+    plugins: data.getKv('plugins', null),
+    models: kvModels(data),
+    defaultModel: kvPrefs(data).defaultBotModel ?? null,
     modelsKey: 'fx-models',
-    prefs: {},
+    prefs: kvPrefs(data),
+    secretStore: data.getKv('secretStore', {}),
+    api: data.getKv('api', null),
+    connectors: data.getKv('connectors', []),
+    im: data.getKv('im', []),
+    deepseekServices: data.getKv('deepseekServices', null),
+    localAgents: data.getKv('localAgents', null),
+    chatBackgrounds: data.getKv('chatBackgrounds', {}),
     ready: true,
   }
 }
@@ -1254,35 +1317,42 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function usageView(body) {
+    const records = data.usageRecords({ limit: 100000 })
     const counts = data.usageCounts()
     const hourKey = (at) => new Date(at).toISOString().slice(0, 13).replace('T', ' ')
     const now = Date.now()
     const owners = []
+    const ownerIdx = new Map()
     const models = []
+    const modelIdx = new Map()
     const rows = []
-    const pushRow = (ownerIdx, groupName, startAt) => {
-      if (counts.messages === 0 && counts.toolCalls === 0) return
-      rows.push([hourKey(startAt), ownerIdx, 0, groupName ? 'group' : 'chat', counts.messages, 0, 0, 0, counts.toolCalls])
+    const bucket = new Map()
+    const ensureOwner = (key, entry) => { if (!ownerIdx.has(key)) { ownerIdx.set(key, owners.length); owners.push(entry) } return ownerIdx.get(key) }
+    const ensureModel = (m) => { const name = m && m !== '' ? m : 'unknown'; if (!modelIdx.has(name)) { modelIdx.set(name, models.length); models.push({ key: name, name, model: name, id: name }) } return modelIdx.get(name) }
+    for (const rec of records) {
+      const isDm = rec.group && rec.group.startsWith('dm-')
+      const ownerKey = rec.group && !isDm ? `room:${rec.group}` : `bot:${rec.bot}`
+      const ownerEntry = rec.group && !isDm
+        ? { key: ownerKey, id: roomIdOf(rec.group), name: rec.group, kind: 'room' }
+        : { key: ownerKey, id: botIdOf(rec.bot), name: rec.bot, kind: 'bot' }
+      const oi = ensureOwner(ownerKey, ownerEntry)
+      const mi = ensureModel(rec.model)
+      const kind = rec.group && !isDm ? 'group' : 'chat'
+      const hr = hourKey(rec.createdAt ? Date.parse(rec.createdAt) : now)
+      const k = [hr, oi, mi, kind].join('\u0000')
+      let row = bucket.get(k)
+      if (!row) { row = [hr, oi, mi, kind, 0, 0, 0, 0, 0]; bucket.set(k, row); rows.push(row) }
+      row[4] += rec.inputTokens ?? 0
+      row[5] += rec.cacheReadTokens ?? 0
+      row[6] += rec.cacheWriteTokens ?? 0
+      row[7] += rec.outputTokens ?? 0
+      row[8] += 1
     }
-    // One owner per bot (kind bot) and per visible group (kind room). Hour and
-    // kind come from the real first activity, not an estimate. Token slots are
-    // 0: the store keeps no token counts, so the page sums its bars to 0 and
-    // shows "No usage yet" through its rows.length test below.
-    let at = 0
-    const model = data.listBots()[0] ? data.listBots()[0].model ?? '' : ''
-    models.push({ key: 'fx', name: model === '' ? 'fx-bot' : model, model: model === '' ? 'fx-bot' : model })
-    for (const bot of data.listBots()) {
-      owners.push({ key: `bot:${bot.name}`, id: botIdOf(bot.name), name: bot.name, kind: 'bot' })
-      at += 1
-    }
-    for (const group of data.listGroups().filter((item) => !item.name.startsWith('dm-'))) {
-      owners.push({ key: `room:${group.name}`, id: roomIdOf(group.name), name: group.name, kind: 'room' })
-      at += 1
-    }
-    const startAt = counts.since ? Date.parse(counts.since) : now
-    if (counts.messages > 0 || counts.turns > 0 || counts.toolCalls > 0 || counts.approvals > 0) {
-      rows.push([hourKey(Number.isFinite(startAt) ? startAt : now), 0, 0, 'chat', counts.messages, 0, 0, 0, counts.toolCalls])
-    }
+    // Ensure every bot / room appears even without records, so owners list is stable.
+    for (const bot of data.listBots()) ensureOwner(`bot:${bot.name}`, { key: `bot:${bot.name}`, id: botIdOf(bot.name), name: bot.name, kind: 'bot' })
+    for (const group of data.listGroups().filter((g) => !g.name.startsWith('dm-'))) ensureOwner(`room:${group.name}`, { key: `room:${group.name}`, id: roomIdOf(group.name), name: group.name, kind: 'room' })
+    if (models.length === 0) ensureModel('unknown')
+    rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     return {
       now: hourKey(now),
       rows,
@@ -1291,6 +1361,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       kinds: ['chat', 'group'],
       scanning: false,
       counts,
+      hasRecords: records.length > 0,
+      note: records.length > 0 ? null : 'libfx keeps no usage records in fx-bot yet. Token numbers appear here after a model turn reports input, output, cache read and cache write tokens.',
     }
   }
 
@@ -1300,9 +1372,16 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     const bot = data.getBot(botId)
     if (!bot) throw fail('bot/not-found', `no such bot "${botId}"`)
     const mine = data.usageCounts().bots[botId] ?? { messages: 0, turns: 0, toolCalls: 0, approvals: 0 }
+    const recs = data.usageRecords({ limit: 100000 }).filter((r) => r.bot === botId)
+    const sum = (f) => recs.reduce((a, r) => a + (r[f] ?? 0), 0)
+    const cacheRead = sum('cacheReadTokens')
+    const cacheWrite = sum('cacheWriteTokens')
+    const input = sum('inputTokens')
+    const output = sum('outputTokens')
+    const has = recs.some((r) => r.inputTokens !== null || r.outputTokens !== null || r.cacheReadTokens !== null || r.cacheWriteTokens !== null)
     return {
       sessionStats: { turns: mine.turns },
-      tokenUsage: null,
+      tokenUsage: has ? { uncachedInputTokens: Math.max(0, input - cacheRead - cacheWrite), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output } : null,
       contextPressure: null,
       counts: mine,
     }
@@ -2423,6 +2502,631 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         bumpRoster()
         return true
       }
+      case 'set-prefs': {
+        const prefs = kvPrefs(data)
+        const bodyObj = body && typeof body === 'object' ? body : {}
+        if (Object.hasOwn(bodyObj, 'appearance')) {
+          try { prefs.appearance = readAppearance(patchAppearance(prefs.appearance ?? {}, bodyObj.appearance ?? {})) }
+          catch (e) { if (e instanceof AppearanceError) throw fail('bot/invalid', e.message); throw e }
+        }
+        if (Object.hasOwn(bodyObj, 'themes')) {
+          const themes = bodyObj.themes ?? {}
+          if (themes === null || typeof themes !== 'object' || Array.isArray(themes)) throw fail('bot/invalid', 'themes must be an object')
+          const next = { ...(prefs.themes ?? {}) }
+          for (const [id, theme] of Object.entries(themes)) {
+            if (theme === null) delete next[id]
+            else {
+              if (typeof id !== 'string' || !/^my-[a-z0-9-]{1,28}$/.test(id)) throw fail('bot/invalid', `theme id "${id}" must start with "my-"`)
+              try { next[id] = cleanTheme(theme) } catch (e) { if (e instanceof AppearanceError) throw fail('bot/invalid', e.message); throw e }
+            }
+          }
+          if (Object.keys(next).length > 32) throw fail('bot/invalid', 'at most 32 custom themes')
+          prefs.themes = next
+        }
+        if (Object.hasOwn(bodyObj, 'theme')) {
+          const themeId = bodyObj.theme
+          const known = themeId === null || Object.hasOwn(BUILT_IN_THEMES, themeId) || (prefs.themes && Object.hasOwn(prefs.themes, themeId))
+          if (!known && themeId !== null) throw fail('bot/invalid', `unknown theme "${themeId}"`)
+          if (themeId === null) delete prefs.theme; else prefs.theme = themeId
+        }
+        if (Object.hasOwn(bodyObj, 'accent')) {
+          const a = bodyObj.accent
+          if (a === null) delete prefs.accent
+          else if (typeof a === 'string' && /^#[0-9a-f]{6}$/i.test(a)) prefs.accent = a.toLowerCase()
+          else throw fail('bot/invalid', 'accent must be a #rrggbb color or null')
+        }
+        for (const [key, value] of Object.entries(bodyObj)) {
+          if (['appearance','themes','theme','accent'].includes(key)) continue
+          if (key === 'width' || key === 'flatWidth') {
+            if (value === null || value === undefined) { delete prefs[key]; continue }
+            const n = Number(value); if (!Number.isInteger(n) || n < 50 || n > 100) throw fail('bot/invalid', `${key} must be 50-100`)
+            prefs[key] = n; continue
+          }
+          if (key === 'backgroundAfterSec') {
+            if (value === null || value === undefined || value === '') { delete prefs.backgroundAfterSec; continue }
+            const n = Number(value); if (!Number.isInteger(n) || n < 0 || n > 86400) throw fail('bot/invalid', 'backgroundAfterSec must be 0-86400 seconds, or empty for no limit')
+            prefs.backgroundAfterSec = n; continue
+          }
+          if (key === 'memoryLimits' && value && typeof value === 'object') {
+            const limits = { ...(prefs.memoryLimits ?? {}) }
+            for (const [scope, v] of Object.entries(value)) {
+              if (v === null || v === undefined || v === '') { delete limits[scope]; continue }
+              const n = Number(v); if (!Number.isInteger(n) || n < 0 || n > 10000000) throw fail('bot/invalid', 'memoryLimits values must be a non-negative integer, or empty for no limit')
+              limits[scope] = n
+            }
+            prefs.memoryLimits = limits; continue
+          }
+          if (value === undefined) { delete prefs[key]; continue }
+          prefs[key] = value
+        }
+        data.setKv('prefs', prefs)
+        bumpRoster()
+        return prefs
+      }
+      case 'background-add': {
+        const image = typeof body.image === 'string' ? body.image : ''
+        if (!image.startsWith('data:image/')) throw fail('bot/invalid', 'background-add needs an image data URL')
+        if (image.length > 16 * 1024 * 1024) throw fail('bot/invalid', 'background image is too large')
+        const id = createHash('sha256').update(image).digest('hex')
+        data.saveBackground(id, image)
+        bumpRoster()
+        return id
+      }
+      case 'background-picture': {
+        const id = typeof body.id === 'string' ? body.id : ''
+        if (!IMAGE_ID.test(id)) throw fail('bot/invalid', 'background-picture needs a 64-hex id')
+        const image = data.getBackground(id)
+        if (!image) throw fail('bot/not-found', `no background "${id}"`)
+        return { image }
+      }
+      case 'set-chat-background': {
+        const target = body.botId ? botNameFrom(body.botId) : body.roomId ? roomNameFrom(body.roomId) : ''
+        if (target === '') throw fail('bot/invalid', 'set-chat-background needs botId or roomId')
+        const map = data.getKv('chatBackgrounds', {})
+        const bg = body.background ?? null
+        if (bg && typeof bg === 'object') { try { map[target] = cleanBackground(bg) } catch (e) { if (e instanceof AppearanceError) throw fail('bot/invalid', e.message); throw e } }
+        else map[target] = bg
+        data.setKv('chatBackgrounds', map)
+        bumpRoster()
+        return map
+      }
+      case 'add-agent': {
+        const name = botNameOf(body.name)
+        if (name === '') throw fail('bot/invalid', 'agent name must not be empty')
+        let bot
+        try { bot = data.getBot(name) ?? data.createBot({ name, instructions: typeof body.instructions === 'string' && body.instructions.trim() !== '' ? body.instructions : defaultInstructions(name), model: body.model ?? null }) }
+        catch (error) { throw storeError(error) }
+        const preset = typeof body.agentPreset === 'string' && body.agentPreset !== '' ? body.agentPreset : null
+        if (preset) { const per = data.getKv('agentPresets', {}); per[name] = preset; data.setKv('agentPresets', per) }
+        try { ensureDmGroup(name) } catch {}
+        bumpRoster()
+        const entry = botEntry(data, bot)
+        return { ...entry, sessions: [sessionKey('dm', name)], sessionId: sessionKey('dm', name) }
+      }
+      case 'presets': {
+        const per = data.getKv('agentPresets', {})
+        const list = data.listBots().map((b) => ({ id: b.name, name: b.name, description: '', broken: false, isDefault: false }))
+        const def = kvPrefs(data).defaultBotPreset ?? null
+        return { presets: list, dsBotDefault: def ? def : (list[0]?.name ?? null), agentPresets: per, defaultPreset: def }
+      }
+      case 'engine-presets-list': {
+        const rev = data.getKv('enginePresetsRevision', 1)
+        const def = data.getKv('enginePresetsDefault', 'standard') || 'standard'
+        const ids = ['standard','ptc','minimal','cordis']
+        const presets = ids.map((id) => ({ id, isDefault: id === def, broken: false, title: id }))
+        return { presets, revision: rev, writable: true, available: true }
+      }
+      case 'engine-presets-default': {
+        const id = typeof body.id === 'string' ? body.id : ''
+        if (!['standard','ptc','minimal','cordis'].includes(id)) throw fail('bot/invalid', `unknown preset "${id}"`)
+        const rev = data.getKv('enginePresetsRevision', 1)
+        if (body.expectedRevision !== undefined && body.expectedRevision !== rev) throw fail('bot/refused', 'preset revision changed; reload the list')
+        data.setKv('enginePresetsDefault', id)
+        data.setKv('enginePresetsRevision', rev + 1)
+        bumpRoster()
+        const ids = ['standard','ptc','minimal','cordis']
+        return { presets: ids.map((x) => ({ id: x, isDefault: x === id, broken: false, title: x })), revision: rev + 1, writable: true, available: true, id }
+      }
+      case 'engine-presets-read': {
+        const id = typeof body.id === 'string' ? body.id : 'standard'
+        const titles = { standard: 'Standard', ptc: 'PTC', minimal: 'Minimal', cordis: 'Cordis' }
+        return { content: `# ${titles[id] ?? id}\n\nPreset "${id}" selected in fx-bot.\n`, title: titles[id] ?? id, id }
+      }
+      case 'engine-account-state': {
+        const hasKey = (typeof process.env.DEEPSEEK_API_KEY === 'string' && process.env.DEEPSEEK_API_KEY.trim() !== '') || (typeof process.env.OPENAI_API_KEY === 'string' && process.env.OPENAI_API_KEY.trim() !== '')
+        const signedIn = data.getKv('engineAccountSignedIn', false) === true
+        const status = signedIn || hasKey ? 'credential-stored' : 'signed-out'
+        const profile = signedIn || hasKey ? { status: 'ready', value: { name: 'fx-bot account', contact: '', avatarUrl: null } } : { status: 'unavailable', value: null }
+        return { available: true, view: { status, attempt: null }, profile, balance: { status: 'unavailable', value: null, wallets: [], bonusWallets: [] } }
+      }
+      case 'engine-account-signin': {
+        data.setKv('engineAccountSignedIn', true)
+        bumpRoster()
+        return { available: true, view: { status: 'credential-stored', attempt: null }, profile: { status: 'ready', value: { name: 'fx-bot account', contact: '', avatarUrl: null } }, balance: { status: 'unavailable', value: null, wallets: [], bonusWallets: [] } }
+      }
+      case 'engine-account-cancel': return { available: true, view: { status: data.getKv('engineAccountSignedIn', false) ? 'credential-stored' : 'signed-out', attempt: null } }
+      case 'engine-account-signout': {
+        data.setKv('engineAccountSignedIn', false)
+        bumpRoster()
+        return { available: true, view: { status: 'signed-out', attempt: null }, profile: { status: 'unavailable', value: null }, balance: { status: 'unavailable', value: null, wallets: [], bonusWallets: [] } }
+      }
+      case 'engine-account-running-tasks': return { running: false, unknown: false }
+      case 'engine-settings-list': {
+        const stored = data.getKv('engineSettings', {})
+        const rev = data.getKv('engineSettingsRevision', 1)
+        const boolS = (def) => ({ type: 'boolean', meta: { default: def } })
+        const numS = (def) => ({ type: 'number', meta: { default: def } })
+        const strS = (def) => ({ type: 'string', meta: { default: def } })
+        const mk = (ns, base, schema) => ({ ns, revision: rev, schema, value: stored[ns] ?? {}, base, user: stored[ns] ?? {}, secrets: [] })
+        const namespaces = [
+          mk('agent-loop', { maxParallelToolCalls: 4, maxTurns: 100 }, { type: 'object', dict: { maxParallelToolCalls: { type: 'natural', meta: { default: 4, title: 'Max parallel tool calls', min: 1, max: 32 } }, maxTurns: { type: 'natural', meta: { default: 100, title: 'Max turns', min: 1, max: 1000 } } } }),
+          mk('bash-sandbox', { cwd: '', timeoutMs: 120000, maxOutputBytes: 1048576 }, { type: 'object', dict: { cwd: strS(''), timeoutMs: numS(120000), maxOutputBytes: numS(1048576) } }),
+          mk('bash-local', { cwd: '', timeoutMs: 120000, maxOutputBytes: 1048576 }, { type: 'object', dict: { cwd: strS(''), timeoutMs: numS(120000), maxOutputBytes: numS(1048576) } }),
+          mk('pwsh-sandbox', { cwd: '', timeoutMs: 120000, maxOutputBytes: 1048576 }, { type: 'object', dict: { cwd: strS(''), timeoutMs: numS(120000), maxOutputBytes: numS(1048576) } }),
+          mk('pwsh-local', { cwd: '', timeoutMs: 120000, maxOutputBytes: 1048576 }, { type: 'object', dict: { cwd: strS(''), timeoutMs: numS(120000), maxOutputBytes: numS(1048576) } }),
+          mk('web-search-deepseek', { maxUses: 5 }, { type: 'object', dict: { maxUses: { type: 'natural', meta: { default: 5, title: 'Max searches per request', min: 0, max: 100 } } } }),
+          mk('web-deepseek-api', { count: 10, searchRequestsPerSecond: 5, sendOriginalQuestion: true, searchBilling: 'auto', fetchBilling: 'auto', searchProvider: 'deepseek-search-api', fetchProvider: 'deepseek-fetch-api', searchApiKeyEnv: '', fetchApiKeyEnv: '', searchBaseURL: '', fetchBaseURL: '' }, { type: 'object', dict: { count: { type: 'natural', meta: { default: 10, title: 'Results per search', min: 0, max: 100 } }, searchRequestsPerSecond: numS(5), sendOriginalQuestion: boolS(true), searchBilling: strS('auto'), fetchBilling: strS('auto'), searchProvider: strS('deepseek-search-api'), fetchProvider: strS('deepseek-fetch-api'), searchApiKeyEnv: strS(''), fetchApiKeyEnv: strS(''), searchBaseURL: strS(''), fetchBaseURL: strS('') } }),
+          mk('web', { searchProvider: 'auto', fetchProvider: 'auto', searchBilling: 'auto', fetchBilling: 'auto' }, { type: 'object', dict: { searchProvider: strS('auto'), fetchProvider: strS('auto'), searchBilling: strS('auto'), fetchBilling: strS('auto') } }),
+          mk('subagent', { maxDepth: 2, maxActive: 4 }, { type: 'object', dict: { maxDepth: { type: 'natural', meta: { default: 2, min: 0 } }, maxActive: { type: 'natural', meta: { default: 4, min: 1 } } } }),
+          mk('subagent-model-selection-settings', { enabled: false, selectedKeys: [] }, { type: 'object', dict: { enabled: boolS(false), allowModelSelection: boolS(false) } }),
+        ]
+        return { namespaces, writable: true, documentPath: null, revision: rev, available: true }
+      }
+      case 'engine-settings-mutate': {
+        const ns = typeof body.ns === 'string' ? body.ns : ''
+        if (ns === '') throw fail('bot/invalid', 'engine-settings-mutate needs ns')
+        const rev = data.getKv('engineSettingsRevision', 1)
+        if (body.expectedRevision !== undefined && body.expectedRevision !== rev) throw fail('bot/refused', 'engine settings changed; reload')
+        const stored = data.getKv('engineSettings', {})
+        const next = { ...(stored[ns] ?? {}) }
+        const ops = Array.isArray(body.ops) ? body.ops : []
+        for (const op of ops) {
+          if (!op || op.op !== 'set' || !Array.isArray(op.path) || op.path.length === 0) continue
+          let cur = next
+          for (let i = 0; i < op.path.length - 1; i += 1) { const k = op.path[i]; if (!cur[k] || typeof cur[k] !== 'object') cur[k] = {}; cur = cur[k] }
+          const last = op.path[op.path.length - 1]
+          if (op.value === null) delete cur[last]; else cur[last] = op.value
+        }
+        stored[ns] = next
+        data.setKv('engineSettings', stored)
+        data.setKv('engineSettingsRevision', rev + 1)
+        bumpRoster()
+        return { ns, revision: rev + 1, value: next, base: {}, user: next, schema: { type: 'object', dict: {} }, secrets: [], writable: true }
+      }
+      case 'engine-web-providers': return { available: true, search: [{ id: 'deepseek-search-api', name: 'DeepSeek Search API' }, { id: 'deepseek-official', name: 'DeepSeek Official' }, { id: 'auto', name: 'Auto' }, { id: 'http', name: 'HTTP' }], fetch: [{ id: 'deepseek-fetch-api', name: 'DeepSeek Fetch API' }, { id: 'deepseek-official', name: 'DeepSeek Official' }, { id: 'auto', name: 'Auto' }, { id: 'http', name: 'HTTP' }] }
+      case 'engine-model-catalog': {
+        const groups = [{ id: 'fx-bot', name: 'fx-bot', models: modelList(data, settings).map((m) => ({ id: m.ref, name: m.name })) }]
+        return { partial: false, groups }
+      }
+      case 'engine-credentials-describe': {
+        const refs = Array.isArray(body.refs) ? body.refs : []
+        const creds = data.getKv('engineCredentials', {})
+        const views = {}
+        for (const ref of refs) views[ref] = { configured: Boolean(creds[ref]), writable: true, source: creds[ref] ? 'fx-bot store' : null, managedBy: 'fx-bot' }
+        return { available: true, views }
+      }
+      case 'engine-credentials-set': {
+        const ref = typeof body.ref === 'string' ? body.ref : ''
+        if (!ref) throw fail('bot/invalid', 'credential ref must not be empty')
+        const creds = data.getKv('engineCredentials', {})
+        creds[ref] = typeof body.value === 'string' ? body.value : ''
+        data.setKv('engineCredentials', creds)
+        bumpRoster()
+        return { available: true, ref }
+      }
+      case 'engine-credentials-unset': {
+        const ref = typeof body.ref === 'string' ? body.ref : ''
+        const creds = data.getKv('engineCredentials', {})
+        delete creds[ref]
+        data.setKv('engineCredentials', creds)
+        bumpRoster()
+        return { available: true, ref }
+      }
+      case 'engine-plugins-list': {
+        const list = data.getKv('enginePlugins', [])
+        return { available: true, bundles: Array.isArray(list) ? list : [], plugins: [], entries: [] }
+      }
+      case 'engine-plugins-inventory': {
+        const list = data.getKv('enginePlugins', [])
+        return { available: true, entries: Array.isArray(list) ? list : [], agentPresets: [], bundles: Array.isArray(list) ? list : [] }
+      }
+      case 'engine-plugins-toggle-bundle':
+      case 'engine-plugins-toggle-plugin':
+      case 'engine-plugins-exempt-version':
+      case 'engine-plugins-install':
+      case 'engine-plugins-remove':
+      case 'engine-plugins-open-ui-dir': {
+        const list = data.getKv('enginePlugins', [])
+        const arr = Array.isArray(list) ? [...list] : []
+        if (endpoint === 'engine-plugins-install' && typeof body.spec === 'string' && body.spec.trim() !== '') {
+          arr.push({ name: body.spec.trim(), enabled: body.enabled !== false, installed: true, installedAt: Date.now() })
+          data.setKv('enginePlugins', arr)
+        }
+        if (endpoint === 'engine-plugins-remove' && typeof body.name === 'string') {
+          data.setKv('enginePlugins', arr.filter((b) => b.name !== body.name))
+        }
+        if ((endpoint === 'engine-plugins-toggle-bundle' || endpoint === 'engine-plugins-toggle-plugin') && body.enabled !== undefined) {
+          const key = endpoint === 'engine-plugins-toggle-bundle' ? body.name : body.id
+          const next = arr.map((b) => (b.name === key || b.id === key ? { ...b, enabled: Boolean(body.enabled) } : b))
+          data.setKv('enginePlugins', next)
+        }
+        bumpRoster()
+        return { available: true, bundles: data.getKv('enginePlugins', []), plugins: [], entries: data.getKv('enginePlugins', []), view: null }
+      }
+      case 'engine-inactive-sessions': return { available: true, sessions: [], days: data.getKv('inactiveSessionDays', null) }
+      case 'engine-inactive-sessions-set': {
+        const days = body.days === null || body.days === undefined ? null : Number(body.days)
+        data.setKv('inactiveSessionDays', days)
+        bumpRoster()
+        return { available: true, sessions: [], days }
+      }
+      case 'engine-archived-sessions': return { available: true, sessions: [] }
+      case 'engine-archived-sessions-unarchive': return { available: true, sessions: [] }
+      case 'local-agents': {
+        const stored = data.getKv('localAgents', null)
+        if (stored && typeof stored === 'object') return stored
+        return { available: true, detected: [], profiles: [] }
+      }
+      case 'local-agent-accounts': {
+        const view = data.getKv('localAgents', null)
+        if (view && typeof view === 'object' && view.accounts) return view.accounts
+        return { available: true, agents: [], accounts: [], views: {} }
+      }
+      case 'local-agent-models': {
+        const route = typeof body.route === 'string' ? body.route : ''
+        const stored = data.getKv('localAgentModels', {})
+        const models = stored[route] ?? (route ? [{ id: 'default', name: `${route} default` }] : [])
+        return { route, models, available: true }
+      }
+      case 'local-agent-add':
+      case 'local-agent-update':
+      case 'local-agent-remove':
+      case 'local-agent-profile-add':
+      case 'local-agent-profile-update':
+      case 'local-agent-profile-remove':
+      case 'local-agent-logout': {
+        const view = data.getKv('localAgents', { detected: [], profiles: [] })
+        const detected = Array.isArray(view.detected) ? [...view.detected] : []
+        const profiles = Array.isArray(view.profiles) ? [...view.profiles] : []
+        if (endpoint === 'local-agent-remove' && body.id) view.profiles = profiles.filter((x) => x.id !== body.id && x.route !== body.id)
+        else if (endpoint === 'local-agent-profile-remove' && body.route) view.profiles = profiles.filter((x) => x.route !== body.route)
+        else if (endpoint === 'local-agent-logout' && body.route) view.profiles = profiles.map((x) => x.route === body.route ? { ...x, signedIn: false } : x)
+        else if (endpoint.endsWith('-add') || endpoint.includes('profile-add')) {
+          const entry = { route: body.route ?? body.id ?? 'local', ...(body.id ? { id: body.id } : {}), name: body.name ?? body.route ?? 'Local agent', signedIn: false }
+          if (endpoint.includes('profile')) view.profiles = [...profiles, entry]; else view.detected = [...detected, entry]
+        } else if (endpoint.includes('update')) {
+          const id = body.id ?? body.route
+          view.profiles = profiles.map((x) => (x.id === id || x.route === id ? { ...x, ...body } : x))
+          view.detected = detected.map((x) => (x.id === id || x.route === id ? { ...x, ...body } : x))
+        }
+        data.setKv('localAgents', view)
+        bumpRoster()
+        return view
+      }
+      case 'local-agent-login-begin': {
+        const route = typeof body.route === 'string' ? body.route : ''
+        const login = { route, state: 'waiting', stage: 'waiting', url: null, expiresAt: Date.now() + 10 * 60 * 1000, challengeId: `login-${route}-${Date.now()}` }
+        const map = data.getKv('localAgentLogins', {})
+        map[route] = login
+        data.setKv('localAgentLogins', map)
+        return login
+      }
+      case 'local-agent-login-status': {
+        const route = typeof body.route === 'string' ? body.route : ''
+        const map = data.getKv('localAgentLogins', {})
+        return map[route] ?? { route, state: 'idle', stage: 'idle' }
+      }
+      case 'local-agent-login-submit':
+      case 'local-agent-login-cancel': {
+        const route = typeof body.route === 'string' ? body.route : ''
+        const map = data.getKv('localAgentLogins', {})
+        map[route] = endpoint === 'local-agent-login-submit' ? { route, state: 'done', stage: 'done' } : { route, state: 'cancelled', stage: 'cancelled' }
+        data.setKv('localAgentLogins', map)
+        bumpRoster()
+        return map[route]
+      }
+      case 'local-agent-quota': return { status: 'error', fetchedAt: null, groups: [], unsupportedReason: 'fx-bot has no local-agent quota source', error: 'unsupported' }
+      case 'local-agent-quotas': return { quotas: {} }
+      case 'deepseek-services': {
+        const prefs = data.getKv('deepseekServices', null) ?? { ocr: false, tts: 'system', voice: 'stella' }
+        const hasKey = (typeof process.env.DEEPSEEK_API_KEY === 'string' && process.env.DEEPSEEK_API_KEY.trim() !== '') || (typeof process.env.OPENAI_API_KEY === 'string' && process.env.OPENAI_API_KEY.trim() !== '')
+        return {
+          key: { configured: hasKey },
+          ocr: { enabled: prefs.ocr === true, supported: true, configured: hasKey, reason: hasKey ? null : 'Add a DeepSeek API key in Models providers to use image and document reading.' },
+          tts: { enabled: prefs.tts === 'deepseek', supported: true, configured: hasKey, voices: ['stella'], reason: hasKey ? null : 'Add a DeepSeek API key in Models providers to use DeepSeek voices.' },
+          speech: { enabled: false, registered: false, configured: hasKey, ready: false, reason: 'Dictation is not registered in fx-bot.' },
+          asr: { enabled: false, registered: false, configured: hasKey, ready: false, reason: 'Dictation is not registered in fx-bot.' },
+          preferences: prefs,
+        }
+      }
+      case 'deepseek-services-config':
+      case 'deepseek-synthesize': {
+        if (endpoint === 'deepseek-synthesize') return { audio: null, configured: false, reason: 'Speech synthesis needs a DeepSeek API key and is not wired in fx-bot yet.' }
+        const prefs = { ocr: false, tts: 'system', voice: 'stella', ...(data.getKv('deepseekServices', {}) ?? {}) }
+        for (const k of ['ocr','tts','voice']) if (Object.hasOwn(body, k)) prefs[k] = body[k]
+        data.setKv('deepseekServices', prefs)
+        bumpRoster()
+        return prefs
+      }
+      case 'phone-set': {
+        const cur = phoneState(data)
+        const next = { ...cur }
+        for (const [k, v] of Object.entries(body ?? {})) {
+          if (k === 'tailscale' && v && typeof v === 'object') next.tailscale = { ...cur.tailscale, ...v }
+          else if (k === 'ssh' && v && typeof v === 'object') next.ssh = { ...cur.ssh, ...v }
+          else next[k] = v
+        }
+        next.status = next.on ? 'on' : 'off'
+        data.setKv('phone', next)
+        bumpRoster()
+        return next
+      }
+      case 'phone-pair': {
+        const uri = `fx-bot://pair/${randomBytes(9).toString('hex')}`
+        const next = { ...phoneState(data), pairing: { uri, code: randomBytes(3).toString('hex').toUpperCase(), expiresAt: Date.now() + 10 * 60 * 1000 } }
+        data.setKv('phone', next); bumpRoster(); return next
+      }
+      case 'phone-pair-cancel': {
+        const next = { ...phoneState(data), pairing: null }
+        data.setKv('phone', next); bumpRoster(); return next
+      }
+      case 'phone-remove': {
+        const id = body.id ?? body.phoneId ?? null
+        const cur = phoneState(data)
+        const phones = id ? cur.phones.filter((p) => p.id !== id) : []
+        const next = { ...cur, phones }; data.setKv('phone', next); bumpRoster(); return next
+      }
+      case 'phone-probe':
+      case 'phone-test':
+        return { ok: false, latencyMs: null, error: 'fx-bot has no phone relay to test yet' }
+      case 'api-set': {
+        const cur = apiState(data)
+        const next = { ...cur, ...body }
+        if (body.enabled !== undefined) next.status = body.enabled ? 'on' : 'off'
+        if (body.host || body.port) next.lanExposed = Boolean(body.host && body.host !== '127.0.0.1' && body.host !== 'localhost')
+        const { tokens, ...rest } = next
+        data.setKv('api', rest)
+        bumpRoster()
+        return apiState(data)
+      }
+      case 'api-token-create': {
+        const name = typeof body.name === 'string' && body.name.trim() !== '' ? body.name.trim() : 'Token'
+        const plain = `fx_${randomBytes(24).toString('hex')}`
+        const keyId = randomBytes(8).toString('hex')
+        const prefix = plain.slice(0, 10)
+        const hash = createHash('sha256').update(plain).digest('hex')
+        const strings = (v) => Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+        const meta = data.createApiToken({
+          keyId, name, prefix, hash,
+          scopes: strings(body.scopes), targetScope: typeof body.targetScope === 'string' ? body.targetScope : 'selected',
+          botIds: strings(body.botIds), roomIds: strings(body.roomIds), privateBotIds: strings(body.privateBotIds),
+          paused: false, expiresAt: body.expiresAt ?? null, maxConcurrentRuns: body.maxConcurrentRuns ?? null, rateLimitPerMin: body.rateLimitPerMin ?? null, lastUsedAt: null, createdAt: Date.now(),
+        })
+        data.addApiAudit({ tokenName: name, time: Date.now(), durationMs: 0, detail: 'created' })
+        bumpRoster()
+        return { token: plain, meta: apiPublic(meta) }
+      }
+      case 'api-token-update': {
+        const keyId = typeof body.keyId === 'string' ? body.keyId : (typeof body.id === 'string' ? body.id : '')
+        if (!keyId) throw fail('bot/invalid', 'api token id must not be empty')
+        const patch = { ...body }; delete patch.keyId; delete patch.id
+        const meta = data.updateApiToken(keyId, patch)
+        if (!meta) throw fail('bot/not-found', `no api token "${keyId}"`)
+        bumpRoster()
+        return apiPublic(meta)
+      }
+      case 'api-token-revoke': {
+        const keyId = typeof body.keyId === 'string' ? body.keyId : (typeof body.id === 'string' ? body.id : '')
+        if (!keyId) throw fail('bot/invalid', 'api token id must not be empty')
+        const ok = data.revokeApiToken(keyId)
+        bumpRoster()
+        return ok
+      }
+      case 'api-audit': return data.apiAuditEntries()
+      case 'api-audit-clear': { data.clearApiAudit(); bumpRoster(); return data.apiAuditEntries() }
+      case 'computer-set-enabled': {
+        const cur = computerState(data); const next = { ...cur, enabled: body.enabled === true }
+        data.setKv('computer', next); bumpRoster(); return next
+      }
+      case 'computer-set-level': {
+        const botId = botNameFrom(body.botId ?? body.bot ?? body.id)
+        const level = typeof body.level === 'string' ? body.level : ''
+        if (!['off','view','background','foreground','full'].includes(level)) throw fail('bot/invalid', 'computer level must be off, view, background, foreground or full')
+        if (!botId || !data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+        const cur = computerState(data); const bots = { ...(cur.bots ?? {}) }
+        bots[botId] = { ...(bots[botId] ?? {}), level, apps: bots[botId]?.apps ?? {} }
+        const next = { ...cur, bots }; data.setKv('computer', next); bumpRoster(); return next
+      }
+      case 'computer-revoke-app': {
+        const botId = botNameFrom(body.botId ?? body.bot ?? body.id)
+        if (!botId || !data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
+        const cur = computerState(data); const bots = { ...(cur.bots ?? {}) }
+        const apps = { ...(bots[botId]?.apps ?? {}) }; delete apps[body.appKey]
+        bots[botId] = { ...(bots[botId] ?? {}), apps }
+        const next = { ...cur, bots }; data.setKv('computer', next); bumpRoster(); return next
+      }
+      case 'computer-provider-retry': return computerState(data)
+      case 'computer-system-status': return { enabled: computerState(data).enabled === true, provider: { state: 'off', message: 'Computer control is not available in fx-bot.' }, macos: process.platform === 'darwin' }
+      case 'computer-permission': return computerState(data)
+      case 'computer-stop':
+      case 'computer-takeover':
+      case 'computer-handback': return computerState(data)
+      case 'computer-allow-foreground': return computerState(data)
+      case 'computer-app-answer':
+      case 'computer-hold-answer': return true
+      case 'computer-shot': return { image: null, unsupported: true }
+      case 'computer-user-active': return { idleSeconds: body.idleSeconds ?? null }
+      case 'computer-cursor-wait': return { cursor: null, next: null }
+      case 'secret-set': {
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        if (!name) throw fail('bot/invalid', 'secret name must not be empty')
+        const list = kvSecrets(data).filter((x) => x.name !== name)
+        list.push({ name, value: typeof body.value === 'string' ? body.value : '', scope: body.scope ?? 'bot', purpose: body.purpose ?? '', botId: body.botId ?? null, roomId: body.roomId ?? null })
+        data.setKv('secrets', list); bumpRoster(); return list
+      }
+      case 'secret-update': {
+        const name = typeof body.name === 'string' ? body.name : ''
+        const list = kvSecrets(data).map((x) => x.name === name ? { ...x, scope: body.scope ?? x.scope, purpose: body.purpose ?? x.purpose } : x)
+        data.setKv('secrets', list); bumpRoster(); return list
+      }
+      case 'secret-delete': {
+        const name = typeof body.name === 'string' ? body.name : ''
+        const list = kvSecrets(data).filter((x) => x.name !== name)
+        data.setKv('secrets', list); bumpRoster(); return list
+      }
+      case 'secret-allow':
+      case 'secret-cancel': return true
+      case 'secret-unlock':
+      case 'secret-encrypt':
+      case 'secret-decrypt': {
+        const mode = endpoint === 'secret-encrypt' ? 'encrypted' : endpoint === 'secret-decrypt' ? 'plaintext' : (data.getKv('secretStore', {}).mode ?? 'plaintext')
+        data.setKv('secretStore', { mode, locked: false })
+        bumpRoster(); return { mode, locked: false }
+      }
+      case 'secret-refresh-external': return kvSecrets(data)
+      case 'connector-connect':
+      case 'connector-disconnect':
+      case 'connector-retry':
+      case 'connector-sign-in-code':
+      case 'connector-cancel':
+      case 'connector-client':
+      case 'connector-set':
+      case 'connector-add':
+      case 'connector-remove':
+      case 'connector-import':
+      case 'connector-request-cancel': {
+        const list = data.getKv('connectors', [])
+        const arr = Array.isArray(list) ? [...list] : []
+        const id = typeof body.id === 'string' ? body.id : null
+        if (endpoint === 'connector-add' && body && typeof body === 'object') arr.push({ ...body, id: id ?? `connector-${Date.now()}` })
+        else if (endpoint === 'connector-remove' && id) arr.splice(0, arr.length, ...arr.filter((c) => c.id !== id))
+        else if (endpoint === 'connector-disconnect' && id) arr.forEach((c) => { if (c.id === id) c.connected = false })
+        else if (endpoint === 'connector-connect' && id) arr.forEach((c) => { if (c.id === id) { c.connected = true; c.status = 'connected' } })
+        data.setKv('connectors', arr)
+        bumpRoster(); return true
+      }
+      case 'connector-import-scan': return { items: [] }
+      case 'mail-account-add':
+      case 'mail-account-remove':
+      case 'mail-rule-set':
+      case 'mail-send-answer':
+      case 'mail-sign-in-code': return true
+      case 'cloud-auth-status': return { available: false, signedIn: false, provider: body.provider ?? null }
+      case 'cloud-auth-start':
+      case 'cloud-auth-complete':
+      case 'cloud-auth-cancel':
+      case 'cloud-auth-signout': return { available: false, signedIn: false }
+      case 'chatgpt': return { available: false, signedIn: false }
+      case 'chatgpt-sign-in':
+      case 'chatgpt-cancel':
+      case 'chatgpt-sign-out':
+      case 'chatgpt-models': return { available: false, signedIn: false, models: [] }
+      case 'efforts': return { efforts: [], available: false }
+      case 'provider-key': {
+        const provider = typeof body.provider === 'string' ? body.provider : ''
+        const creds = data.getKv('engineCredentials', {})
+        if (provider) creds[provider] = typeof body.value === 'string' ? body.value : ''
+        data.setKv('engineCredentials', creds); bumpRoster(); return true
+      }
+      case 'provider-add':
+      case 'provider-save': return true
+      case 'provider-remove': return true
+      case 'provider-models': return { models: modelList(data, settings) }
+      case 'provider-test': return { ok: false, error: 'provider test is not wired in fx-bot yet' }
+      case 'provider-detail': return { available: false }
+      case 'im-add':
+      case 'im-update':
+      case 'im-remove':
+      case 'im-pair':
+      case 'im-unpair':
+      case 'im-chat':
+      case 'im-retry': {
+        const list = data.getKv('im', [])
+        const arr = Array.isArray(list) ? [...list] : []
+        if (endpoint === 'im-remove' && body.id) data.setKv('im', arr.filter((c) => c.id !== body.id))
+        else if (endpoint === 'im-add') { arr.push({ ...body, id: body.id ?? `im-${Date.now()}` }); data.setKv('im', arr) }
+        else if (endpoint === 'im-update') { const next = arr.map((c) => c.id === body.id ? { ...c, ...body } : c); data.setKv('im', next) }
+        bumpRoster(); return true
+      }
+      case 'im-login-start': {
+        const loginId = `im-${randomBytes(6).toString('hex')}`
+        return { loginId, qr: `fx-bot-im-login-${loginId}`, status: 'waiting' }
+      }
+      case 'im-login-wait': return { status: 'waiting' }
+      case 'plugins-list': {
+        const view = data.getKv('plugins', null) ?? { plugins: [], catalog: { errors: [], offline: false }, slots: {}, sources: [], managerAvailable: true }
+        return { view, plugins: view.plugins ?? [], ...(view && typeof view === 'object' ? view : {}) }
+      }
+      case 'plugins-catalog-refresh': {
+        const view = data.getKv('plugins', null) ?? { plugins: [], catalog: { errors: [], offline: false }, slots: {}, sources: [], managerAvailable: true }
+        return { view, plugins: view.plugins ?? [] }
+      }
+      case 'plugins-install':
+      case 'plugins-toggle':
+      case 'plugins-remove':
+      case 'plugins-update':
+      case 'plugins-consent':
+      case 'plugins-slot-set':
+      case 'plugins-bot-toggle':
+      case 'plugins-custom-save':
+      case 'plugins-source-save':
+      case 'plugins-source-remove':
+      case 'plugins-retry': {
+        const view = data.getKv('plugins', null) ?? { plugins: [], catalog: { errors: [], offline: false }, slots: {}, sources: [], managerAvailable: true }
+        const plugins = Array.isArray(view.plugins) ? [...view.plugins] : []
+        const id = body.id ?? body.name ?? null
+        if (endpoint === 'plugins-install' && body.spec) plugins.push({ id: String(body.spec), name: String(body.spec), installed: true, enabled: body.enabled !== false, slot: null })
+        if (endpoint === 'plugins-remove' && id) view.plugins = plugins.filter((pl) => pl.id !== id && pl.name !== id)
+        else view.plugins = plugins
+        if (endpoint === 'plugins-toggle' && id && body.enabled !== undefined) view.plugins = view.plugins.map((pl) => pl.id === id || pl.name === id ? { ...pl, enabled: Boolean(body.enabled) } : pl)
+        if (endpoint === 'plugins-slot-set' && body.slot && id) { view.slots = { ...(view.slots ?? {}), [body.slot]: { active: id } }; view.plugins = view.plugins.map((pl) => ({ ...pl, slot: pl.id === id ? body.slot : (pl.slot === body.slot ? null : pl.slot) })) }
+        if (endpoint === 'plugins-source-remove' && id) view.sources = (view.sources ?? []).filter((src) => src.id !== id)
+        if (endpoint === 'plugins-source-save' && body && typeof body === 'object') view.sources = [...(view.sources ?? []), body]
+        data.setKv('plugins', view); bumpRoster()
+        return { view, plugins: view.plugins }
+      }
+      case 'diagnostics': {
+        const entries = [...diagnosticsEntries(data)]
+        const markdown = entries.length ? entries.map((e) => `- [${e.source ?? 'host'}] ${e.text ?? e.code ?? ''}`).join('\n') : ''
+        return { markdown, issuesUrl: null, entries, total: entries.length }
+      }
+      case 'diagnostics-log': {
+        const entries = diagnosticsEntries(data)
+        return entries.map((e) => `[${e.source ?? 'host'}] ${e.text ?? e.code ?? ''}`).join('\n')
+      }
+      case 'diagnostics-clear': { data.setKv('diagnosticsLog', []); bumpRoster(); return true }
+      case 'telemetry-status': {
+        const t = data.getKv('telemetry', null) ?? { usage: false, errors: false, noticeAccepted: false, anonId: randomBytes(8).toString('hex'), anonMonth: new Date().toISOString().slice(0, 7), recentSent: [] }
+        return { ...t, envDisabled: false, envReason: null, privacyUrl: 'https://www.deepseek.com/', recentSent: t.recentSent ?? [] }
+      }
+      case 'telemetry-update': {
+        const cur = data.getKv('telemetry', null) ?? { usage: false, errors: false, noticeAccepted: false, anonId: randomBytes(8).toString('hex'), anonMonth: new Date().toISOString().slice(0, 7), recentSent: [] }
+        const next = { ...cur, ...body }
+        data.setKv('telemetry', next); bumpRoster()
+        return { ...next, envDisabled: false, recentSent: next.recentSent ?? [] }
+      }
+      case 'telemetry-reset-id': {
+        const cur = data.getKv('telemetry', null) ?? { usage: false, errors: false, noticeAccepted: false, recentSent: [] }
+        const next = { ...cur, anonId: randomBytes(8).toString('hex') }
+        data.setKv('telemetry', next); bumpRoster(); return { ...next, envDisabled: false, recentSent: next.recentSent ?? [] }
+      }
+      case 'telemetry-clear-log': {
+        const cur = data.getKv('telemetry', null) ?? {}
+        const next = { ...cur, recentSent: [] }
+        data.setKv('telemetry', next); bumpRoster(); return { ...next, envDisabled: false, recentSent: [] }
+      }
+      case 'telemetry-client-error': {
+        try { pushDiag(data, { source: 'browser', code: 'client-error', text: typeof body?.message === 'string' ? body.message : JSON.stringify(body).slice(0, 1000), status: 'error', time: Date.now(), level: 'error' }) } catch {}
+        return true
+      }
+      case 'repo-stars': return null
+      case 'update-check': {
+        const ver = settingsView({ workDir: workspaceDir })
+        return { current: ver.appVersion ?? '0.0.1', latest: ver.appVersion ?? '0.0.1', available: false, checkedAt: Date.now(), enabled: false, source: 'fx-bot', phase: 'idle', installed: false, error: null, notesUrl: null, repoUrl: null }
+      }
+      case 'update-install':
+      case 'dsh-update-install': return { installed: false, error: 'updates are not installed from the web window in fx-bot yet' }
+
       default:
         throw fail('bot/not-found', `fx-bot does not serve "${endpoint}" yet`)
     }

@@ -54,6 +54,18 @@ const EAGER_CSS_SPECS = [
   ['member-status.js', ['MEMBER_CSS']],
   ['group-activity.js', ['GROUP_ACTIVITY_CSS']],
   ['approval-card.js', ['APPROVAL_CARD_CSS']],
+  ['about.js', ['ABOUT_CSS']],
+  ['appearance-page.js', ['APPEARANCE_PAGE_CSS']],
+  ['bot-models-page.js', ['BOT_MODELS_CSS']],
+  ['connectors-page.js', ['CONNECTORS_PAGE_CSS']],
+  ['im-page.js', ['IM_CSS']],
+  ['model-editor.js', ['MODEL_EDITOR_CSS']],
+  ['providers-page.js', ['PROVIDERS_CSS']],
+  ['provider-logos.js', ['PROVIDER_LOGO_CSS']],
+  ['retry-editor.js', ['RETRY_EDITOR_CSS']],
+  ['services-settings.js', ['SERVICES_CSS']],
+  ['shortcuts-page.js', ['SHORTCUTS_PAGE_CSS']],
+  ['usage-page.js', ['USAGE_CSS']],
 ]
 
 const VIRTUAL_EAGER_CSS_ID = 'virtual:ds-bot-eager.css'
