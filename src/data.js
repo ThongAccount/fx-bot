@@ -304,6 +304,9 @@ export function openData({ file }) {
   const readNewestMemoryChange = db.prepare(
     'SELECT id, bot, group_name, note_id, op, scope, text FROM memory_changes WHERE bot = ? AND undone = 0 ORDER BY id DESC LIMIT 1',
   )
+  const readMemoryChangeById = db.prepare(
+    'SELECT id, bot, group_name, note_id, op, scope, text, undone FROM memory_changes WHERE id = ?',
+  )
   const readNewestGroupMemoryChange = db.prepare(
     'SELECT id, bot, group_name, note_id, op, scope, text FROM memory_changes WHERE group_name = ? AND undone = 0 ORDER BY id DESC LIMIT 1',
   )
@@ -1275,14 +1278,20 @@ export function openData({ file }) {
    * goes through addMemory, which writes its own `add` row; the caller
    * marks only the original change undone, so the pair cancel in the log.
    */
-  undoMemoryChange({ bot, group = null } = {}) {
-    let row
-    if (group !== null && group !== undefined) {
-      assertName(group, 'group')
-      row = readNewestGroupMemoryChange.get(group)
-    } else {
-      assertName(bot, 'bot')
-      row = readNewestMemoryChange.get(bot)
+  undoMemoryChange({ bot, group = null, changeId = null } = {}) {
+    let row = changeId === null || changeId === undefined ? null : readMemoryChangeById.get(Math.trunc(Number(changeId)))
+    if (row && ((group !== null && group !== undefined && row.group_name !== group)
+      || ((group === null || group === undefined) && row.bot !== bot))) row = null
+    if (!row && changeId !== null && changeId !== undefined) return null
+    if (row && row.undone === 1) return null
+    if (!row) {
+      if (group !== null && group !== undefined) {
+        assertName(group, 'group')
+        row = readNewestGroupMemoryChange.get(group)
+      } else {
+        assertName(bot, 'bot')
+        row = readNewestMemoryChange.get(bot)
+      }
     }
     if (!row) return null
     let note = null

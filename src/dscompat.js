@@ -1475,14 +1475,17 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       scopes = ['own', 'team']
     }
     const entries = notes.map(memoryEntryOf)
+      .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.id - a.id)
     const sizes = { own: 0, team: 0, group: 0 }
     for (const entry of entries) sizes[entry.scope] = (sizes[entry.scope] ?? 0) + entry.text.length
     const limits = { own: 4096, team: 4096, group: 4096 }
     const keys = { own: subject.bot ?? (subject.group ? `room:${subject.group}` : ''), team: 'team', group: subject.group ?? '' }
+    const summaryText = entries.length === 0 ? null
+      : entries.slice(0, 20).map((entry) => entry.pinned ? `**Pinned:** ${entry.text}` : entry.text).join('\n\n')
     return {
       entries,
-      summary: null,
-      fresh: false,
+      summary: summaryText === null ? null : { text: summaryText, at: Math.max(...entries.map((entry) => ms(entry.createdAt))) },
+      fresh: entries.length > 0,
       summarizing: false,
       error: null,
       sizes,
@@ -1774,9 +1777,10 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
 
   function memoryRestore(body) {
     const subject = memorySubject(body)
+    const changeId = body.id === undefined ? null : Math.trunc(Number(body.id))
     const result = subject.group
-      ? data.undoMemoryChange({ bot: null, group: subject.group })
-      : data.undoMemoryChange({ bot: subject.bot })
+      ? data.undoMemoryChange({ bot: null, group: subject.group, changeId: Number.isFinite(changeId) ? changeId : null })
+      : data.undoMemoryChange({ bot: subject.bot, changeId: Number.isFinite(changeId) ? changeId : null })
     if (!result) throw fail('bot/not-found', 'no memory change to undo')
     bumpRoster()
     return memoryView(body)

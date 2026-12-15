@@ -12,6 +12,9 @@ import {
   removeMember,
   setAdmin,
   setMainBot,
+  pinMemoryNote,
+  forgetMemoryNote,
+  undoMemoryNote,
   setMode,
 } from '../src/manage.js'
 
@@ -175,4 +178,19 @@ test('setMainBot makes a bot the main bot and refuses a missing or already-main 
   assert.equal(setMainBot(data, 'coder'), 'coder is now the main bot')
   assert.equal(data.getBot('coder').main, true)
   assert.equal(data.getBot('chief').main, false)
+})
+
+test(':pin, :forget and :undo act on a bot note by its text', async (t) => {
+  const { data } = await setup(t)
+  data.addMemory({ bot: 'chief', text: 'Christmas is coming' })
+  data.addMemory({ bot: 'chief', text: 'fx-bot is testing' })
+  assert.equal(pinMemoryNote(data, 'ghost', 'Christmas is coming'), 'no such bot "ghost"')
+  assert.equal(pinMemoryNote(data, 'chief', 'no such note'), 'no such note "no such note" for chief')
+  assert.match(pinMemoryNote(data, 'chief', 'Christmas is coming'), /pinned/)
+  assert.equal(data.memoryNotes({ bot: 'chief' }).find((note) => note.text === 'Christmas is coming').pinned, true)
+  assert.match(forgetMemoryNote(data, 'chief', 'fx-bot is testing'), /forgot/)
+  assert.equal(data.memoryNotes({ bot: 'chief' }).some((note) => note.text === 'fx-bot is testing'), false)
+  assert.match(undoMemoryNote(data, 'chief'), /undid/)
+  assert.equal(data.memoryNotes({ bot: 'chief' }).some((note) => note.text === 'fx-bot is testing'), true)
+  assert.match(undoMemoryNote(data, 'ghost'), /no such bot/)
 })

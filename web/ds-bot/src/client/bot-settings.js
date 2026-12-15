@@ -191,12 +191,22 @@ export function AvatarEditor({ bot, room, actions, run, onClose, leaving = false
     }) : null)
 }
 
-function MemoryCard({ bot, actions }) {
+export function MemoryCard({ bot, actions }) {
   const count = useMemoryCount(bot.id, actions)
   const empty = count === null || count === 0
   const label = count === null ? t('Loading…') : count === 0 ? t('Nothing saved yet') : count === 1 ? t('1 entry') : t('{count} entries', { count })
   return h(Card, { title: t('Memory') },
     h('button', { type: 'button', className: 'bt-set-row bt-bs-row', 'aria-label': t("Manage {name}'s memory", { name: bot.name }), onClick: () => actions.openMemory(bot.id) },
+      h('span', { className: 'bt-set-copy' }, h('span', { className: empty ? 'bt-set-hint' : 'bt-bs-label' }, label)),
+      h('span', { className: 'bt-mem-row-go' }, t('Manage'), h(ChevronRightIcon))))
+}
+
+export function GroupMemoryCard({ room, actions }) {
+  const count = useMemoryCount(room.id, actions)
+  const empty = count === null || count === 0
+  const label = count === null ? t('Loading…') : count === 0 ? t('Nothing saved yet') : count === 1 ? t('1 entry') : t('{count} entries', { count })
+  return h(Card, { title: t('Memory') },
+    h('button', { type: 'button', className: 'bt-set-row bt-bs-row', 'aria-label': t("Manage {name}'s memory", { name: room.name }), onClick: () => actions.openMemory(room.id) },
       h('span', { className: 'bt-set-copy' }, h('span', { className: empty ? 'bt-set-hint' : 'bt-bs-label' }, label)),
       h('span', { className: 'bt-mem-row-go' }, t('Manage'), h(ChevronRightIcon))))
 }
@@ -230,6 +240,7 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         : null,
       h(Row, { label: t('Model'), hint: t('Leave it empty to follow the default model.') },
         h(InlineText, { label: t('Model'), value: bot.ownModel ?? '', placeholder: t('the group default'), maxLength: 120, disabled: readOnly, onSave: model => save({ model: model === '' ? null : model }) }))),
+    h(MemoryCard, { bot, actions }),
     h(Card, { title: t('Notes') },
       (bot.notes ?? []).length === 0
         ? h(Row, { label: t('Nothing saved yet') }, h('span', { className: 'bt-set-hint' }, t('Notes a Bot saves with remember show here.')))

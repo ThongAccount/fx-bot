@@ -6,7 +6,7 @@ import { approvalText } from './approvals.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { defaultInstructions } from './data.js'
-import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listPermissions, listSchedules, removeMember, setAdmin, setMainBot, setMode, setPermission } from './manage.js'
+import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listPermissions, listSchedules, removeMember, setAdmin, setMainBot, setMode, pinMemoryNote, forgetMemoryNote, undoMemoryNote, setPermission } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
 import { replyPrompt, runTurn } from './turn.js'
@@ -44,6 +44,9 @@ function usage() {
   out('  :post <group> <bot> <message>   send straight to one bot')
   out('  :history <group> <bot>    print the stored conversation')
   out('  :memory <bot> [query]     show a bot\'s notes and the notes shared with its group')
+  out('  :pin <bot> <note text>    pin a note')
+  out('  :forget <bot> <note text> forget a note')
+  out('  :undo <bot>               undo the last memory change for a bot')
   out('  :newbot <name>            create a bot with default instructions')
   out('  :dupbot <bot>             copy a bot with a -copy suffix, no groups')
   out('  :newgroup <name>          create a group with the last bot as admin')
@@ -413,6 +416,24 @@ async function handle(line) {
         return
       }
       memory(bot, words.join(' '))
+      break
+    }
+    case ':pin': {
+      const [bot, ...words] = rest
+      if (!bot || words.length === 0) { out('Usage: :pin <bot> <note text>'); break }
+      out(pinMemoryNote(data, bot, words.join(' '), true))
+      break
+    }
+    case ':forget': {
+      const [bot, ...words] = rest
+      if (!bot || words.length === 0) { out('Usage: :forget <bot> <note text>'); break }
+      out(forgetMemoryNote(data, bot, words.join(' ')))
+      break
+    }
+    case ':undo': {
+      const bot = rest[0]
+      if (!bot) { out('Usage: :undo <bot>'); break }
+      out(undoMemoryNote(data, bot))
       break
     }
     case ':newbot':

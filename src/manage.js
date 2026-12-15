@@ -1,5 +1,5 @@
-// The user's own team commands: :add, :remove, :mode, :admin, :dupbot,
-// :rmbot, :rmgroup, :schedules, :perms.
+// The user's own team commands: :add, :remove, :mode, :admin, :main, :dupbot,
+// :rmbot, :rmgroup, :schedules, :perms, :pin, :forget, :undo.
 //
 // They act as the user, not as a bot, so they skip the bot-admin rule that
 // manage_group enforces. Each function returns one line to print: either what
@@ -78,6 +78,32 @@ export function setMainBot(data, botName) {
   if (bot.main === true) return `${bot.name} is already the main bot`
   data.setBotMain(bot.name, true)
   return `${bot.name} is now the main bot`
+}
+
+export function pinMemoryNote(data, botName, text, pinned = true) {
+  const bot = data.getBot(botName)
+  if (!bot) return `no such bot "${botName}"`
+  const note = data.memoryNotes({ bot: bot.name }).find((row) => row.text === text)
+  if (!note) return `no such note "${text}" for ${bot.name}`
+  data.setMemoryPinned(note.id, pinned === true)
+  return `${pinned === true ? 'pinned' : 'unpinned'} "${text}" for ${bot.name}`
+}
+
+export function forgetMemoryNote(data, botName, text) {
+  const bot = data.getBot(botName)
+  if (!bot) return `no such bot "${botName}"`
+  const note = data.memoryNotes({ bot: bot.name }).find((row) => row.text === text)
+  if (!note) return `no such note "${text}" for ${bot.name}`
+  data.deleteMemory(note.id)
+  return `forgot "${text}" for ${bot.name}`
+}
+
+export function undoMemoryNote(data, botName) {
+  const bot = data.getBot(botName)
+  if (!bot) return `no such bot "${botName}"`
+  const result = data.undoMemoryChange({ bot: bot.name })
+  if (!result) return `nothing to undo for ${bot.name}`
+  return `undid a memory change for ${bot.name}`
 }
 
 export function duplicateBot(data, botName) {

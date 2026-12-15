@@ -39,7 +39,7 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Permission row | bot panel | dead | `computer-permission`, `session-permissions` |
 | Tool approval (Allow once / Reject) | group header island, member rows, own-chat tail | works | `state.work.approvals`, `approval-answer` |
 | Working folder | bot panel | dead | `folder-*`, `workspace-*` |
-| Memory row and "Memory updated" notice | bot panel, header | dead | `memory-view` |
+| Memory row and "Memory updated" notice | bot panel, header | works | `memory-view`, `memory-pin`, `memory-forget`, `memory-history`, `memory-restore` |
 | Usage block | bot panel | dead | no token counts |
 | Scheduled tasks row | bot panel | dead | `schedules` |
 | Goal, todos, stop-work, task board, delegations | group panel | dead | `goal-*`, `bot-stop-task`, `task-*` |
@@ -463,8 +463,12 @@ the default stays `ask`, the old behaviour.
   restored: false, noteId, bot, group}], more}`, newest first, with
   `before` as the change-id cursor. Every add and forget writes a
   change row (`add` by the bot, `remove` by `user`); pin flips are not
-  logged, and undo (`memory-restore`) stays refused. The other
-  `memory-*` endpoints stay refused.
+  logged. Undo (`memory-restore`) undoes the picked change by id, or
+  the newest change when no id is given. `memory-view` now returns a
+  summary built from the notes (pinned first) and orders pinned notes
+  first. The dialog's Move, layer and tidy controls are not shown:
+  the server has no `memory-move`, `memory-layer` or
+  `memory-tidy-undo` endpoint for them.
 - **`workspace-changes` {sessionId, seq, index?}** serves the change
   review pane honestly from the bot workspace. Without `index` it
   returns `{sessionId, seq, turn, total, added: 0, deleted: 0, files:

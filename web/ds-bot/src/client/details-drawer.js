@@ -313,11 +313,13 @@ export function DetailsDrawer({ sessionId, startRenaming, startTab, hasStrip, ex
     h('div', { key: `body:${activeTab}`, className: 'bt-drawer-body', 'data-move': move },
       errorLine,
       room && activeTab === 'details' ? h(GroupOverview, { room, roster, actions, usage, useWork, useComputer }) : null,
+      room && activeTab === 'details' ? h(MemoryRow, { key: 'room-memory', owner: { ...room, group: true }, actions }) : null,
       bot && activeTab === 'details' ? [
         h('div', { key: 'model', className: 'bt-drawer-model' },
           h('div', { className: 'bt-section-title' }, t('Model')),
           h('div', { className: 'bt-kv' }, h('span', null, bot.name), h('span', null, modelOf(bot, roster)?.name || t('the group default'))),
         ),
         bot.instructions ? h(About, { key: `about:${bot.id}`, text: bot.instructions, label: t('Instructions') }) : null,
+        h(MemoryRow, { key: 'memory', owner: bot, actions }),
       ] : null)]
 }

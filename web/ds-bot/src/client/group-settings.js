@@ -2,7 +2,7 @@ import { createElement as h, useState } from 'react'
 import { isMainOf } from './sources.js'
 import { PlusIcon, ChevronRightIcon } from './icons.js'
 import { AdminStar, BotAvatar, BotMark } from './mark.js'
-import { Card, Row, InlineText, SwitchRow } from './bot-settings.js'
+import { Card, Row, InlineText, SwitchRow, GroupMemoryCard } from './bot-settings.js'
 import { Segmented } from './motion.js'
 import { t } from './i18n.js'
 
@@ -81,6 +81,7 @@ export function GroupSettingsForm({ room, roster, actions, run }) {
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') },
         h(InlineText, { label: t('Group name'), value: room.name, placeholder: t('Name after members'), maxLength: 32, disabled: readOnly, required: true, onSave: name => update({ name }) }))),
+    h(GroupMemoryCard, { room, actions }),
     h(Card, { title: t('Who answers') },
       h('div', { className: 'bt-set-row bt-bs-row bt-bs-stack' },
         h(Segmented, { label: t('Who answers'), value: mode }, ROOM_MODES.map(([id, label]) => h('button', {

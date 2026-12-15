@@ -271,7 +271,8 @@ test('memory-view lists a bot notes newest first', async (t) => {
   assert.equal(view.entries[0].text, 'standup is at nine')
   assert.equal(view.entries[0].scope, 'team')
   assert.equal(view.entries[1].scope, 'own')
-  assert.equal(view.summary, null)
+  assert.match(view.summary.text, /standup is at nine/)
+  assert.equal(view.fresh, true)
 })
 
 test('memory-view for a group lists its shared notes', async (t) => {
