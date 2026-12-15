@@ -269,10 +269,12 @@ export function buildBot(data, name) {
  * A file from the built vendored window. A path without an extension falls back
  * to the app's index, so a deep link still opens the window.
  */
-async function serveDist(res, pathname) {
+async function serveDist(res, pathname, distDir = true) {
+  const dir = distDir === true ? DIST_DIR : distDir
+  if (typeof dir !== 'string' || dir === '') return false
   const relative = normalize(pathname).replace(/^([/\\])+/, '')
   if (relative.startsWith('..')) return false
-  const file = join(DIST_DIR, relative === '' ? 'index.html' : relative)
+  const file = join(dir, relative === '' ? 'index.html' : relative)
   try {
     const body = await readFile(file)
     res.writeHead(200, {
@@ -497,7 +499,7 @@ async function route(app, req, res) {
     return serveFile(res, parts[0])
   }
   if (parts[0] !== 'api') {
-    if (req.method === 'GET' && app.distDir !== false && (await serveDist(res, url.pathname))) return
+    if (req.method === 'GET' && app.distDir !== false && (await serveDist(res, url.pathname, app.distDir))) return
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       return serveFile(res, 'index.html')
     }
@@ -633,6 +635,8 @@ async function handle(app, req, res) {
 /**
  * The app object: `handle(req, res)` is the request handler, `seen` holds one
  * read marker per group in memory. `run` is an async generator of bot replies.
+ * `distDir` is the built-window folder: true (the default) is the real
+ * `web/dist`, false is off, and a string is that folder (tests use a temp one).
  */
 export function createApp({ data, run, seen = new Map(), compat = null, distDir = true }) {
   if (typeof run !== 'function') throw new Error('createApp needs a run function')

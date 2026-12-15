@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -310,8 +310,12 @@ test('GET /api/bots/<b> returns the model, instructions, groups and notes', asyn
 })
 
 test('GET / serves the built window, /simple serves the plain page, and an unknown path is a 404', async () => {
-  const { app, close } = setup()
+  const { data, close } = setup()
+  // A temp folder stands in for web/dist, so this test needs no build.
+  const distDir = mkdtempSync(join(tmpdir(), 'fx-dist-'))
+  const app = createApp({ data, run: async function* () {}, distDir })
   try {
+    writeFileSync(join(distDir, 'index.html'), '<main><div id="root"></div></main>' + '\n')
     await withServer(app, async (base) => {
       const built = await fetch(`${base}/`)
       assert.equal(built.status, 200)
@@ -339,6 +343,7 @@ test('GET / serves the built window, /simple serves the plain page, and an unkno
       assert.match((await missing.json()).error, /no route/)
     })
   } finally {
+    rmSync(distDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     close()
   }
 })
