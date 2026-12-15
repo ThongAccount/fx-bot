@@ -91,6 +91,11 @@ const LazyMemoryDialog = lazyOverlay(
   'MemoryDialog',
   /\/memory-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
+const LazySettingsDialog = lazyOverlay(
+  () => import('../../../ds-bot/src/client/settings-panel.js'),
+  'SettingsDialog',
+  /\/settings-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+)
 const LazyTelemetryNotice = lazyOverlay(
   () => import('../../../ds-bot/src/client/privacy-page.js'),
   'TelemetryNotice',
@@ -411,8 +416,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
       onDismiss: () => actions.closeMenu?.(), actions,
     }, createPortal(wrap(h(LazyContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, useSessions, leaving: menuLeaving })), document.body)) : null,
-    // No Settings dialog: fx-bot serves no settings channel (docs/web-ui-status.md).
-    null,
+settings ? h(OverlayBoundary, {
+      name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
+      reset: 'settings',
+      onDismiss: () => actions.closeSettings?.(), actions,
+    }, createPortal(wrap(h(LazySettingsDialog, { actions, leaving: settingsLeaving })), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

@@ -14,6 +14,7 @@ import { resolvedModel } from './team.js'
 import { statSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, relative, sep } from 'node:path'
 import { resolveInside } from './workdir.js'
+import { settingsView } from './settings-view.js'
 
 const COLOR_COUNT = 8
 const COLORS = ['#7c5cff', '#0f9d8a', '#d4772b', '#2f6fdb', '#c2456b', '#6b8e23', '#8e44ad', '#0e8a9e']
@@ -619,7 +620,7 @@ function sessionTurns(data, bot, { beforeSeq = null, maxMessages = SESSION_PAGE 
  * The window-facing service. `run` is the same async reply generator the plain
  * page uses; `change` wakes anything that reads the roster revision.
  */
-export function createCompat({ data, run, onRevision = () => {}, approvals = null, workspaceDir = null }) {
+export function createCompat({ data, run, onRevision = () => {}, approvals = null, workspaceDir = null, settings = null }) {
   let revision = 1
   let idle = Promise.resolve()
   const listeners = new Set()
@@ -2229,6 +2230,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return scheduleEnable()
       case 'schedule-test':
         return { result: { outcome: 'error', error: 'scheduled tasks do not run yet', durationMs: 0 } }
+      case 'settings-view':
+        return settings ?? settingsView({ workDir: workspaceDir })
       case 'memory-view':
         return memoryView(body)
       case 'memory-ask':

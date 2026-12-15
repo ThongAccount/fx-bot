@@ -15,6 +15,7 @@ import { PANEL_LINGER_MS } from './panel-linger.js'
 import { BotPanel } from './bot-panel.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
 import { MemoryDialog } from './memory-panel.js'
+import { SettingsDialog } from './settings-panel.js'
 import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
 import { OverlayBoundary } from './overlay-boundary.js'
@@ -262,8 +263,11 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
       reset: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`,
       onDismiss: () => actions.closeMenu?.(), actions,
     }, createPortal(h(ContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, useSessions, leaving: menuLeaving }), document.body)) : null,
-    // No Settings dialog: fx-bot serves no settings channel (docs/web-ui-status.md).
-    null,
+    settings ? h(OverlayBoundary, {
+      name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
+      reset: 'settings',
+      onDismiss: () => actions.closeSettings?.(), actions,
+    }, createPortal(h(SettingsDialog, { actions, leaving: settingsLeaving }), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

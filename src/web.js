@@ -16,6 +16,7 @@ import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
 import { resolveWebHost, startupLines, WebHostError } from './webhost.js'
+import { settingsView } from './settings-view.js'
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url))
 const DIST_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url))
@@ -685,7 +686,9 @@ async function main() {
   // The window answers the ask: the turn waits on a click, and the feed pull
   // shows the card at once. `onChanged` is set by the compat layer below.
   approvals.setWait((approval) => approvals.waitForAnswer(approval))
-  const compat = createCompat({ data, run, approvals, workspaceDir: workDir })
+  const askedPort = Number.parseInt(process.env.FX_WEB_PORT ?? '', 10)
+  const listenPort = Number.isInteger(askedPort) && askedPort > 0 && askedPort < 65536 ? askedPort : 3000
+  const compat = createCompat({ data, run, approvals, workspaceDir: workDir, settings: settingsView({ workDir, host, port: listenPort }) })
   const seen = new Map()
 
   // Start with the log already read, so unread counts mean "since this page opened".
@@ -694,9 +697,7 @@ async function main() {
     if (rows.length > 0) seen.set(group.name, rows.at(-1).id)
   }
 
-  const asked = Number.parseInt(process.env.FX_WEB_PORT ?? '', 10)
-  const port = Number.isInteger(asked) && asked > 0 && asked < 65536 ? asked : 3000
-  const { server } = await startServer(createApp({ data, run, seen, compat }), port, host)
+  const { server } = await startServer(createApp({ data, run, seen, compat }), listenPort, host)
   for (const line of startupLines({ address: server.address().address, host, port: server.address().port })) {
     console.log(line)
   }

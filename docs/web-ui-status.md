@@ -44,8 +44,8 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Scheduled tasks row | bot panel | dead | `schedules` |
 | Goal, todos, stop-work, task board, delegations | group panel | dead | `goal-*`, `bot-stop-task`, `task-*` |
 | Browser and Computer tabs | bot panel | dead | DS Bot's own backends |
-| Settings, every page in it | window | dead | `engine-settings-*`, `set-prefs` |
-| Account, usage, connectors, schedules, sign-in | sidebar foot | dead | DS Bot's own account and store |
+| Settings (one read-only screen) | sidebar foot gear | works | `settings-view` |
+| Account, usage, connectors, schedules, sign-in | sidebar foot | dead (no row is shown) | DS Bot's own account and store |
 | Inbox | sidebar | dead | `chat`, `inbox` |
 | Theme and language pickers | Settings | dead | Settings is gone |
 
