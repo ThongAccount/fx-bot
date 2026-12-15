@@ -31,18 +31,18 @@ test('an empty group name derives a name that is not a bot name, and both open',
   data.createBot({ name: 'temp', instructions: 'Try things out.' })
 
   const room = await compat.rpc('create-room', { members: ['temp'], admin: 'temp' })
-  assert.equal(room.id, 'temp-group')
+  assert.equal(room.id, 'room:temp-group')
   assert.notEqual(room.id, 'temp')
   assert.equal(room.sessionId, 'room:temp-group')
   assert.ok(data.getGroup('temp-group'))
   assert.ok(data.getBot('temp'))
 
   const state = await compat.rpc('state', {})
-  assert.deepEqual(state.bots.map((bot) => bot.id), ['temp'])
-  assert.deepEqual(state.rooms.map((entry) => entry.id), ['temp-group'])
+  assert.deepEqual(state.bots.map((bot) => bot.id), ['bot:temp'])
+  assert.deepEqual(state.rooms.map((entry) => entry.id), ['room:temp-group'])
 
   const again = await compat.rpc('create-room', { members: ['temp'], admin: 'temp' })
-  assert.equal(again.id, 'temp-group-2')
+  assert.equal(again.id, 'room:temp-group-2')
 })
 
 test('a typed group name equal to a bot name is refused, with no group row', async (t) => {
@@ -126,7 +126,7 @@ test('a derived name that matches an existing group still gets the counter suffi
   data.createGroup({ name: 'scout-group', adminBot: 'chief' })
 
   const room = await compat.rpc('create-room', { members: ['scout'], admin: 'scout' })
-  assert.equal(room.id, 'scout-group-2')
+  assert.equal(room.id, 'room:scout-group-2')
   assert.ok(data.getGroup('scout-group-2'))
 })
 

@@ -203,7 +203,7 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
   if (direct !== undefined) return direct
   if (room !== undefined) {
     const part = currentPart(room)
-    const roomTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[room.id])
+    const roomTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[typeof room.id === 'string' && room.id.startsWith('room:') ? room.id.slice(5) : room.id])
     if (roomTurn !== undefined) return roomTurn
     const entries = (work?.rooms?.[room.id] ?? []).filter(item => item?.switching !== true && validTime(item?.since) !== undefined)
     const active = entries.filter(item => item.tool !== 'task')
@@ -212,7 +212,7 @@ export function serverTurnStart({ sessionId, bot, room, agentId, work }) {
   }
   if (bot !== undefined) {
     const part = currentPart(bot)
-    const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[bot.id])
+    const botTurn = validTime(work?.turns?.[part]) ?? validTime(work?.turns?.[typeof bot.id === 'string' && bot.id.startsWith('bot:') ? bot.id.slice(4) : bot.id])
     if (botTurn !== undefined) return botTurn
     const entry = work?.bots?.[bot.id]
     if (entry && entry.roomId === undefined && entry.switching !== true) {

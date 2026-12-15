@@ -72,6 +72,14 @@ export function setAdmin(data, groupName, botName) {
   return `admin of ${group.name} is now ${bot.name}`
 }
 
+export function setMainBot(data, botName) {
+  const bot = data.getBot(botName)
+  if (!bot) return `no such bot "${botName}"`
+  if (bot.main === true) return `${bot.name} is already the main bot`
+  data.setBotMain(bot.name, true)
+  return `${bot.name} is now the main bot`
+}
+
 export function duplicateBot(data, botName) {
   const source = data.getBot(botName)
   if (!source) return `no such bot "${botName}"`

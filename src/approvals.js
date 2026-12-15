@@ -158,8 +158,8 @@ export function approvalCard(row) {
   const mine = `dm-${row.bot}` === row.group
   return {
     id: row.id,
-    botId: row.bot,
-    ...(mine ? {} : { roomId: row.group }),
+    botId: `bot:${row.bot}`,
+    ...(mine ? {} : { roomId: `room:${row.group}` }),
     tool: row.name,
     detail: { text: approvalText(row.name, row.args) },
     at: Date.parse(row.createdAt) || Date.now(),

@@ -11,6 +11,7 @@ import {
   deleteGroupPlan,
   removeMember,
   setAdmin,
+  setMainBot,
   setMode,
 } from '../src/manage.js'
 
@@ -164,4 +165,14 @@ test(':rmbot refuses a bot that leads a group', async (t) => {
   assert.equal(plan.line, 'cannot delete chief: it is the admin of main. Set a new admin first.')
   assert.equal(plan.apply, null)
   assert.equal(data.getBot('chief').name, 'chief')
+})
+
+test('setMainBot makes a bot the main bot and refuses a missing or already-main bot', async (t) => {
+  const { data } = await setup(t)
+  data.setBotMain('chief', true)
+  assert.equal(setMainBot(data, 'ghost'), 'no such bot "ghost"')
+  assert.equal(setMainBot(data, 'chief'), 'chief is already the main bot')
+  assert.equal(setMainBot(data, 'coder'), 'coder is now the main bot')
+  assert.equal(data.getBot('coder').main, true)
+  assert.equal(data.getBot('chief').main, false)
 })

@@ -224,6 +224,10 @@ export function BotSettingsForm({ bot, roster, actions, run, drawer = false }) {
         h('span', { className: 'bt-bs-sub' }, isMainBot ? t('Main Bot') : t('Bot')))),
     h(Card, { title: t('Profile') },
       h(Row, { label: t('Name') }, h(InlineText, { label: t('Name'), value: bot.name, placeholder: 'chief', required: true, maxLength: 32, disabled: readOnly, onSave: name => save({ name }) })),
+      !isMainBot && !readOnly
+        ? h(Row, { label: t('Main Bot'), hint: t('The Bot the sidebar opens on.') },
+            h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: () => run(actions.setMain(bot.id, true)) }, t('Set as main bot')))
+        : null,
       h(Row, { label: t('Model'), hint: t('Leave it empty to follow the default model.') },
         h(InlineText, { label: t('Model'), value: bot.ownModel ?? '', placeholder: t('the group default'), maxLength: 120, disabled: readOnly, onSave: model => save({ model: model === '' ? null : model }) }))),
     h(Card, { title: t('Notes') },

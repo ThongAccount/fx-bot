@@ -11,8 +11,8 @@ import { newTurnId } from './context.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
-import { statSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { basename, join, relative } from 'node:path'
+import { statSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { basename, extname, join, relative, sep } from 'node:path'
 import { resolveInside } from './workdir.js'
 
 const COLOR_COUNT = 8
@@ -53,6 +53,32 @@ function sessionKey(kind, name) {
   return `${kind}:${name}`
 }
 
+/** The window id of a bot or a room: prefixed, so a bot and a room never share one. */
+export function botIdOf(name) {
+  return `bot:${name}`
+}
+
+export function roomIdOf(name) {
+  return `room:${name}`
+}
+
+/** The plain name inside a prefixed window id, or the value itself when it carries no prefix. */
+export function plainRoomNameOf(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  const key = parseSessionKey(text)
+  if (key !== null) return key.kind === 'dm' ? dmGroupName(key.name) : key.name
+  return text.startsWith('room:') ? text.slice(5) : text
+}
+
+export function plainNameOf(value) {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  if (text.startsWith('bot:')) return text.slice(4)
+  if (text.startsWith('room:')) return text.slice(5)
+  return text
+}
+
 export function parseSessionKey(value) {
   if (typeof value !== 'string') return null
   const at = value.indexOf(':')
@@ -90,7 +116,7 @@ function botEntry(data, bot) {
   const group = dmGroupName(bot.name)
   const row = data.getGroup(group) ? data.messageRows(group, { limit: 1 }).at(-1) : undefined
   return {
-    id: bot.name,
+    id: botIdOf(bot.name),
     name: bot.name,
     model: resolvedModel(bot),
     ownModel: bot.model ?? null,
@@ -118,10 +144,10 @@ function roomEntry(data, group) {
   const last = rows.at(-1)
   const members = data.listMembers(group.name).map((row) => row.bot)
   return {
-    id: group.name,
+    id: roomIdOf(group.name),
     name: group.name,
-    admin: group.adminBot,
-    members,
+    admin: botIdOf(group.adminBot),
+    members: members.map(botIdOf),
     sessionId: sessionKey('room', group.name),
     ownParts: [],
     parts: [],
@@ -147,7 +173,9 @@ export function buildTurnMap(data, turns = {}) {
   const approvals = data.pendingApprovals().map(approvalCard)
   const turnMap = {}
   for (const [group, turn] of Object.entries(turns ?? {})) {
-    const waitingByBot = new Map(approvals.filter((row) => (row.roomId ?? `dm-${row.botId}`) === group).map((row) => [row.botId, row.tool]))
+    const waitingByBot = new Map(approvals
+      .filter((row) => (row.roomId ? plainRoomNameOf(row.roomId) : `dm-${plainNameOf(row.botId)}`) === group)
+      .map((row) => [plainNameOf(row.botId), row.tool]))
     turnMap[group] = {
       groupId: group,
       turnId: turn.turnId,
@@ -291,7 +319,7 @@ export function roomChatPage(data, groupName, { limit = ITEM_LIMIT } = {}) {
       items.push({
         id: `b${row.id}`,
         kind: 'bot',
-        botId: row.author,
+        botId: botIdOf(row.author),
         name: row.author,
         color: colorFor(row.author),
         text: row.text,
@@ -349,7 +377,7 @@ export function earlierPage(data, sessionKeyValue, cursorIn) {
     const item = {
       id: `b${row.id}`,
       kind: key.kind === 'dm' ? 'bot' : 'post',
-      botId: row.author,
+      botId: botIdOf(row.author),
       name: row.author,
       color: colorFor(row.author),
       text: row.text,
@@ -389,7 +417,7 @@ export function groupRowsPage(data, groupName, { from, to } = {}) {
   const rows = data.messageRange(groupName, { from, to: to ?? null })
   const replyOf = (row) => {
     const reply = {
-      botId: row.author,
+      botId: botIdOf(row.author),
       name: row.author,
       color: colorFor(row.author),
       text: row.text,
@@ -716,7 +744,16 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function botNameOf(value) {
-    return typeof value === 'string' ? value.trim() : ''
+    return plainNameOf(value)
+  }
+
+  const botNameFrom = (value) => plainNameOf(value)
+  const roomNameFrom = (value) => {
+    if (typeof value !== 'string') return ''
+    const text = value.trim()
+    const key = parseSessionKey(text)
+    if (key !== null) return key.kind === 'dm' ? dmGroupName(key.name) : key.name
+    return text.startsWith('room:') ? text.slice(5) : text
   }
 
   function createBot(body) {
@@ -733,7 +770,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function updateBot(body) {
-    const id = botNameOf(body.id)
+    const id = botNameFrom(body.id)
     if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
     const changes = {}
     if (typeof body.name === 'string') {
@@ -770,8 +807,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function createRoom(body) {
-    const members = Array.isArray(body.members) ? body.members.map(botNameOf).filter(Boolean) : []
-    const admin = botNameOf(body.admin) || members[0] || ''
+    const members = Array.isArray(body.members) ? body.members.map(botNameFrom).filter(Boolean) : []
+    const admin = botNameFrom(body.admin) || members[0] || ''
     if (admin === '') throw fail('bot/invalid', 'a group needs an admin bot')
     const typed = botNameOf(body.name)
     // A name the user typed must be free; only a derived one is made unique.
@@ -798,17 +835,17 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function updateRoom(body) {
-    const id = botNameOf(body.id)
+    const id = roomNameFrom(body.id)
     if (id === '') throw fail('bot/invalid', 'room id must not be empty')
     const changes = {}
     if (typeof body.name === 'string') {
       if (body.name.trim() === '') throw fail('bot/invalid', 'group name must not be empty')
       changes.name = body.name.trim()
     }
-    if (body.admin !== undefined) changes.adminBot = botNameOf(body.admin)
-    if (body.adminBot !== undefined) changes.adminBot = botNameOf(body.adminBot)
-    if (Array.isArray(body.add)) changes.add = body.add.map(botNameOf).filter(Boolean)
-    if (Array.isArray(body.remove)) changes.remove = body.remove.map(botNameOf).filter(Boolean)
+    if (body.admin !== undefined) changes.adminBot = botNameFrom(body.admin)
+    if (body.adminBot !== undefined) changes.adminBot = botNameFrom(body.adminBot)
+    if (Array.isArray(body.add)) changes.add = body.add.map(botNameFrom).filter(Boolean)
+    if (Array.isArray(body.remove)) changes.remove = body.remove.map(botNameFrom).filter(Boolean)
     if (body.mode !== undefined) changes.replyMode = body.mode
     if (body.replyMode !== undefined) changes.replyMode = body.replyMode
     let group
@@ -902,7 +939,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function deleteBot(body) {
-    const id = botNameOf(body.id)
+    const id = botNameFrom(body.id)
     if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
     const bot = data.getBot(id)
     if (!bot) throw fail('bot/not-found', `no such bot "${id}"`)
@@ -920,7 +957,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function duplicateBot(body) {
-    const id = botNameOf(body.id)
+    const id = botNameFrom(body.id)
     if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
     if (!data.getBot(id)) throw fail('bot/not-found', `no such bot "${id}"`)
     let copy
@@ -931,7 +968,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function setMain(body) {
-    const id = botNameOf(body.id)
+    const id = botNameFrom(body.id)
     if (id === '') throw fail('bot/invalid', 'bot id must not be empty')
     if (!data.getBot(id)) throw fail('bot/not-found', `no such bot "${id}"`)
     if (body.main === false) {
@@ -945,7 +982,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function deleteRoom(body) {
-    const id = botNameOf(body.id)
+    const id = roomNameFrom(body.id)
     if (id === '') throw fail('bot/invalid', 'room id must not be empty')
     const group = data.getGroup(id)
     if (!group) throw fail('bot/not-found', `no such group "${id}"`)
@@ -964,7 +1001,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function stopChat(body) {
-    const botId = botNameOf(body.botId ?? body.id)
+    const botId = botNameFrom(body.botId ?? body.id)
     if (botId === '') throw fail('bot/invalid', 'bot id must not be empty')
     const bot = data.getBot(botId)
     if (!bot) throw fail('bot/not-found', `no such bot "${botId}"`)
@@ -982,8 +1019,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function stopMemberWork(body) {
-    const roomId = botNameOf(body.roomId ?? body.room ?? body.group)
-    const botId = botNameOf(body.botId ?? body.bot ?? body.id)
+    const roomId = roomNameFrom(body.roomId ?? body.room ?? body.group)
+    const botId = botNameFrom(body.botId ?? body.bot ?? body.id)
     if (roomId === '' || botId === '') throw fail('bot/invalid', 'room id and bot id must be given')
     if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
     if (!data.isMember(roomId, botId)) throw fail('bot/not-found', `"${botId}" is not a member of "${roomId}"`)
@@ -994,7 +1031,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function stopRoomWork(body) {
-    const roomId = botNameOf(body.roomId ?? body.room ?? body.group ?? body.id)
+    const roomId = roomNameFrom(body.roomId ?? body.room ?? body.group ?? body.id)
     if (roomId === '') throw fail('bot/invalid', 'room id must not be empty')
     if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
     if (hasRunningTurn(roomId)) stopEveryBot(roomId)
@@ -1044,8 +1081,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     let full
     try {
       full = resolveInside(workspaceDir, file)
-    } catch (error) {
-      throw fail('bot/refused', error?.message ?? 'path is outside the workspace')
+    } catch {
+      throw fail('bot/refused', 'Path is outside the active workspace')
     }
     let info
     try {
@@ -1059,6 +1096,109 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     }
     const text = readFileSync(full, 'utf8')
     return { whole: true, text, length: text.length, file }
+  }
+
+  const IMAGE_MIME = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml', '.avif': 'image/avif',
+  }
+  const MAX_WORKSPACE_LIST = 1000
+
+  function workspaceRoot() {
+    if (typeof workspaceDir !== 'string' || workspaceDir === '') throw fail('bot/refused', 'no workspace is set')
+    return workspaceDir
+  }
+
+  function workspaceList(body) {
+    const root = workspaceRoot()
+    const rawPath = typeof body.path === 'string' ? body.path : ''
+    const includeHidden = body.includeHidden === true
+    let dirFull
+    try {
+      dirFull = rawPath === '' ? root : resolveInside(root, rawPath, { allowRoot: true })
+    } catch {
+      throw fail('bot/refused', 'Path is outside the active workspace')
+    }
+    let info
+    try { info = statSync(dirFull) } catch { throw fail('bot/not-found', `no such folder "${rawPath}"`) }
+    if (!info.isDirectory()) throw fail('bot/invalid', `path "${rawPath}" is not a folder`)
+    let names
+    try { names = readdirSync(dirFull) } catch (error) { throw fail('bot/refused', error?.message ?? String(error)) }
+    const relDir = rawPath === '' ? '' : rawPath.split(/[\\/]+/).join('/')
+    const entries = []
+    for (const name of names) {
+      if (!includeHidden && name.startsWith('.')) continue
+      const rel = relDir === '' ? name : `${relDir}/${name}`
+      let kind = 'file'
+      let size
+      let mtimeMs
+      try {
+        const st = statSync(join(dirFull, name))
+        kind = st.isDirectory() ? 'dir' : 'file'
+        size = st.size
+        mtimeMs = st.mtimeMs
+      } catch { continue }
+      entries.push({ path: rel, name, kind, size, mtimeMs })
+    }
+    entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1))
+    const total = entries.length
+    const offset = Number.isInteger(body.offset) && body.offset > 0 ? body.offset : 0
+    const limit = Number.isInteger(body.limit) && body.limit > 0 ? Math.min(body.limit, MAX_WORKSPACE_LIST) : MAX_WORKSPACE_LIST
+    const page = entries.slice(offset, offset + limit)
+    return {
+      root,
+      rootName: basename(root),
+      roots: [{ path: root, name: basename(root), primary: true }],
+      path: relDir,
+      entries: page,
+      total,
+      truncated: offset + page.length < total,
+      missing: false,
+    }
+  }
+
+  function workspaceRead(body) {
+    const root = workspaceRoot()
+    const rawPath = typeof body.path === 'string' ? body.path : ''
+    if (rawPath.trim() === '') throw fail('bot/invalid', 'file path must not be empty')
+    let full
+    try {
+      full = resolveInside(root, rawPath)
+    } catch (error) {
+      // The panel keys its outside-workspace state off this exact sentence.
+      throw fail('bot/refused', 'Path is outside the active workspace')
+    }
+    let info
+    try { info = statSync(full) } catch { throw fail('bot/not-found', `no such file "${rawPath}"`) }
+    const rel = relative(root, full).split(sep).join('/')
+    const name = basename(full)
+    if (info.isDirectory()) return { kind: 'dir', path: rel, root, name }
+    if (!info.isFile()) throw fail('bot/refused', `path "${rawPath}" is not a file`)
+    const ext = extname(name).toLowerCase()
+    const mime = IMAGE_MIME[ext]
+    if (mime) {
+      if (ext === '.svg') {
+        if (info.size > MAX_FILE_BYTES) return { kind: 'too-large', maxBytes: MAX_FILE_BYTES, path: rel, name, size: info.size, mtimeMs: info.mtimeMs, root }
+        const text = readFileSync(full, 'utf8')
+        return { kind: 'svg', mime, text, base64: readFileSync(full).toString('base64'), path: rel, name, size: info.size, mtimeMs: info.mtimeMs, root, ext }
+      }
+      if (info.size > MAX_FILE_BYTES) return { kind: 'too-large', maxBytes: MAX_FILE_BYTES, path: rel, name, size: info.size, mtimeMs: info.mtimeMs, root }
+      return { kind: 'image', mime, base64: readFileSync(full).toString('base64'), path: rel, name, size: info.size, mtimeMs: info.mtimeMs, root, ext }
+    }
+    if (info.size > MAX_FILE_BYTES) return { kind: 'too-large', maxBytes: MAX_FILE_BYTES, path: rel, name, size: info.size, mtimeMs: info.mtimeMs, root }
+    // Text up to 256 KiB, chunked by byte offset so a long file loads in parts.
+    const offset = Number.isInteger(body.offset) && body.offset > 0 ? body.offset : 0
+    const byteLimit = Number.isInteger(body.byteLimit) && body.byteLimit > 0 ? Math.min(body.byteLimit, MAX_FILE_BYTES) : MAX_FILE_BYTES
+    const bytes = readFileSync(full)
+    const end = Math.min(bytes.length, offset + byteLimit, MAX_FILE_BYTES)
+    const text = bytes.subarray(offset, end).toString('utf8')
+    const hasMore = end < bytes.length && end < MAX_FILE_BYTES
+    return {
+      kind: 'text', text, path: rel, name, size: info.size, totalBytes: info.size,
+      offset, nextOffset: end, hasMore, truncated: hasMore || bytes.length > MAX_FILE_BYTES,
+      mtimeMs: info.mtimeMs, root,
+    }
   }
 
   function roomProgress(body) {
@@ -1088,7 +1228,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function taskNote(body) {
-    const roomId = botNameOf(body.roomId)
+    const roomId = roomNameFrom(body.roomId)
     const id = typeof body.id === 'string' ? body.id.trim() : ''
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     if (roomId === '' || id === '' || text === '') throw fail('bot/invalid', 'room id, task id and text must be given')
@@ -1102,7 +1242,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function taskCancel(body) {
-    const roomId = botNameOf(body.roomId)
+    const roomId = roomNameFrom(body.roomId)
     const id = typeof body.id === 'string' ? body.id.trim() : ''
     if (roomId === '' || id === '') throw fail('bot/invalid', 'room id and task id must be given')
     if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
@@ -1131,11 +1271,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     const model = data.listBots()[0] ? data.listBots()[0].model ?? '' : ''
     models.push({ key: 'fx', name: model === '' ? 'fx-bot' : model, model: model === '' ? 'fx-bot' : model })
     for (const bot of data.listBots()) {
-      owners.push({ key: `bot:${bot.name}`, id: bot.name, name: bot.name, kind: 'bot' })
+      owners.push({ key: `bot:${bot.name}`, id: botIdOf(bot.name), name: bot.name, kind: 'bot' })
       at += 1
     }
     for (const group of data.listGroups().filter((item) => !item.name.startsWith('dm-'))) {
-      owners.push({ key: `room:${group.name}`, id: group.name, name: group.name, kind: 'room' })
+      owners.push({ key: `room:${group.name}`, id: roomIdOf(group.name), name: group.name, kind: 'room' })
       at += 1
     }
     const startAt = counts.since ? Date.parse(counts.since) : now
@@ -1154,7 +1294,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function runStats(body) {
-    const botId = botNameOf(body.botId ?? body.bot ?? body.id)
+    const botId = botNameFrom(body.botId ?? body.bot ?? body.id)
     if (botId === '') throw fail('bot/invalid', 'bot id must not be empty')
     const bot = data.getBot(botId)
     if (!bot) throw fail('bot/not-found', `no such bot "${botId}"`)
@@ -1188,8 +1328,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       const task = {
         id: String(row.id),
         sessionId: row.bot ? sessionKey('dm', row.bot) : sessionKey('room', row.group),
-        botId: row.bot ?? undefined,
-        roomId: row.group ?? undefined,
+        botId: row.bot ? botIdOf(row.bot) : undefined,
+        roomId: row.group ? roomIdOf(row.group) : undefined,
         title: row.title,
         prompt: row.prompt ?? undefined,
         script: row.script ?? undefined,
@@ -1218,7 +1358,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function scheduleCreate(body) {
-    const target = typeof body.target === 'string' ? body.target.trim() : ''
+    const target = plainNameOf(typeof body.target === 'string' ? body.target.trim() : '')
     const title = typeof body.title === 'string' ? body.title.trim() : ''
     if (target === '' || title === '') throw fail('bot/invalid', 'a schedule needs a target and a title')
     const { kind, timing } = scheduleTiming(body)
@@ -1283,8 +1423,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function memorySubject(body) {
-    const roomId = botNameOf(body.roomId)
-    const botId = botNameOf(body.botId)
+    const roomId = roomNameFrom(body.roomId)
+    const botId = botNameFrom(body.botId)
     if (roomId !== '' && body.botId === undefined) {
       if (!data.getGroup(roomId)) throw fail('bot/not-found', `no such group "${roomId}"`)
       return { group: roomId, bot: null }
@@ -1381,7 +1521,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     // { sessionId, beforeSeq, throughSeq, maxMessages }.
     if (body.groupActivity && typeof body.groupActivity === 'object') {
       const ga = body.groupActivity
-      const roomId = botNameOf(ga.roomId)
+      const roomId = roomNameFrom(ga.roomId)
       const botId = botNameOf(ga.botId)
       if (roomId === '' || botId === '') throw fail('bot/invalid', 'room and bot must be given')
       const group = data.getGroup(roomId)
@@ -1492,12 +1632,12 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function resumeTurn(body) {
-    const botId = botNameOf(body.botId)
+    const botId = botNameFrom(body.botId)
     if (botId === '') throw fail('bot/invalid', 'bot id must be given')
     if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
     let group = null
     let key = null
-    const roomId = botNameOf(body.roomId)
+    const roomId = roomNameFrom(body.roomId)
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
     if (sessionId !== '') {
       key = parseSessionKey(sessionId)
@@ -1538,8 +1678,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function exchangeList(body) {
-    const a = botNameOf(body.a)
-    const b = botNameOf(body.b)
+    const a = botNameFrom(body.a)
+    const b = botNameFrom(body.b)
     if (a === '' || b === '') throw fail('bot/invalid', 'both bots must be given')
     if (a === b) return []
     const groups = data.groupsForBot(a).filter((name) => data.isMember(name, b))
@@ -1549,13 +1689,13 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         if (row.author !== a && row.author !== b) continue
         entries.push({
           id: row.id,
-          from: row.author,
-          to: row.author === a ? b : a,
+          from: botIdOf(row.author),
+          to: botIdOf(row.author === a ? b : a),
           text: row.text.slice(0, 4000),
           length: row.text.length,
           time: ms(row.createdAt),
           role: 'reply',
-          roomId: group,
+          roomId: roomIdOf(group),
         })
       }
     }
@@ -1566,8 +1706,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   function exchangeText(body) {
     const id = Number(body.id)
     if (!Number.isInteger(id)) throw fail('bot/invalid', 'message id must be given')
-    const a = botNameOf(body.a)
-    const b = botNameOf(body.b)
+    const a = botNameFrom(body.a)
+    const b = botNameFrom(body.b)
     const row = data.messageById(id)
     if (!row) return undefined
     if (a !== '' && b !== '' && row.author !== a && row.author !== b) return undefined
@@ -1643,7 +1783,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function newPartRpc(body) {
-    const botId = botNameOf(body.botId)
+    const botId = botNameFrom(body.botId)
     if (botId === '') throw fail('bot/invalid', 'bot id must be given')
     if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
     const group = ensureDmGroup(botId)
@@ -1656,7 +1796,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
   }
 
   function groupNewPartRpc(body) {
-    const roomId = botNameOf(body.roomId)
+    const roomId = roomNameFrom(body.roomId)
     if (roomId === '') throw fail('bot/invalid', 'room id must be given')
     const key = parseSessionKey(roomId)
     const groupName = key !== null ? (key.kind === 'dm' ? dmGroupName(key.name) : key.name) : roomId
@@ -1664,7 +1804,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     if (!groupRow) throw fail('bot/not-found', `no such group "${groupName}"`)
     let targets
     if (Array.isArray(body.botIds) && body.botIds.length > 0) {
-      targets = body.botIds.map((v) => botNameOf(v)).filter((v) => v !== '')
+      targets = body.botIds.map((v) => botNameFrom(v)).filter((v) => v !== '')
     } else {
       targets = data.listMembers(groupName).map((row) => row.bot)
     }
@@ -1690,7 +1830,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       switched.push(botId)
     }
     bumpRoster()
-    return { switched, alreadyClean, skipped, roomId: groupName }
+    return { switched, alreadyClean, skipped, roomId: roomIdOf(groupName) }
   }
 
   function btwDelete(body) {
@@ -1877,7 +2017,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
               if (current.bots.length > 0 && current.phase !== 'error') current.phase = 'thinking'
             }
           }
-          emitFeed('room', { roomId: group })
+          emitFeed('room', { roomId: roomIdOf(group) })
           noteProgress()
           const dm = bots.length === 1 ? ensureDmGroup(bots[0]) : null
           if (typeof onReply === 'function') {
@@ -1934,7 +2074,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
           stoppedBots.delete(botTurnKey(group, bot))
         }
         bump()
-        emitFeed('room', { roomId: group })
+        emitFeed('room', { roomId: roomIdOf(group) })
         noteProgress()
         if (typeof onComplete === 'function') {
           try { onComplete({ turnId, group, turn: final, bots: unanswered }) } catch { /* a closed stream */ }
@@ -1955,7 +2095,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return since === revision ? { revision, liveKey: `fx-${revision}`, unchanged: true } : statePayload(data, revision, Object.fromEntries(turns))
       }
       case 'room-chat': {
-        const roomId = typeof body.roomId === 'string' ? body.roomId : ''
+        const roomId = roomNameFrom(typeof body.roomId === 'string' ? body.roomId : '')
         return roomChatPage(data, roomId)
       }
       case 'send': {
@@ -2038,12 +2178,24 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return updateRoom(body)
       case 'file-text':
         return fileText(body)
+      case 'workspace-list':
+        return workspaceList(body)
+      case 'workspace-read':
+        return workspaceRead(body)
+      case 'workspace-open':
+      case 'workspace-search':
+      case 'workspace-watch':
+      case 'workspace-unwatch':
+      case 'side-app-open':
+        // No such backend here; the panel tolerates the refusal (watch/search
+        // failures are swallowed) and an open-in-app click reports it.
+        throw fail('bot/refused', 'that workspace action is not available')
       case 'room-progress':
         return roomProgress(body)
       case 'earlier':
         return earlierPage(data, body.sessionId, body.cursor)
       case 'group-rows': {
-        const roomId = typeof body.roomId === 'string' ? body.roomId : ''
+        const roomId = roomNameFrom(typeof body.roomId === 'string' ? body.roomId : '')
         const key = parseSessionKey(roomId)
         const group = key !== null ? (key.kind === 'dm' ? dmGroupName(key.name) : key.name) : roomId
         const from = typeof body.from === 'number' ? body.from : Number(body.from)
@@ -2130,8 +2282,8 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         const effectValue = effect === '' ? 'allow' : effect
         // body.group names the group the rule belongs to; a rule with no
         // group falls back to every group the bot is in, else its dm group.
-        const botId = botNameOf(body.botId ?? body.bot)
-        const groupName = botNameOf(body.group)
+        const botId = botNameFrom(body.botId ?? body.bot)
+        const groupName = roomNameFrom(body.group)
         const groups = groupName !== ''
           ? [groupName]
           : botId !== ''
@@ -2151,12 +2303,12 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         const name = botNameOf(body.name)
         const tool = botNameOf(body.tool) || name
         if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
-        const groupName = botNameOf(body.group)
+        const groupName = roomNameFrom(body.group)
         const scope = botNameOf(body.scope)
         let removed = false
         try {
           if (groupName !== '' && scope === 'bot') {
-            removed = data.deletePermission({ scope: 'bot', group: groupName, bot: botNameOf(body.botId ?? body.bot), tool })
+            removed = data.deletePermission({ scope: 'bot', group: groupName, bot: botNameFrom(body.botId ?? body.bot), tool })
           } else if (groupName !== '') {
             removed = data.deletePermission({ scope: 'group', group: groupName, tool })
           } else {
@@ -2174,7 +2326,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         const name = botNameOf(body.name)
         const tool = botNameOf(body.tool) || name
         if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
-        const groupName = botNameOf(body.group)
+        const groupName = roomNameFrom(body.group)
         const groups = groupName !== ''
           ? [groupName]
           : data.listGroups().filter((group) => !group.name.startsWith('dm-')).map((group) => group.name)
@@ -2189,7 +2341,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return true
       }
       case 'bot-capability': {
-        const botId = botNameOf(body.botId ?? body.bot)
+        const botId = botNameFrom(body.botId ?? body.bot)
         if (botId === '') throw fail('bot/invalid', 'bot id must not be empty')
         if (!data.getBot(botId)) throw fail('bot/not-found', `no such bot "${botId}"`)
         const name = botNameOf(body.name)
@@ -2197,7 +2349,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         if (name === '' || tool === '') throw fail('bot/invalid', 'capability name must not be empty')
         const mode = botNameOf(body.mode) || 'always'
         const attached = body.attached === true
-        const groupName = botNameOf(body.group)
+        const groupName = roomNameFrom(body.group)
         const groups = groupName !== ''
           ? [groupName]
           : (data.groupsForBot(botId).length > 0 ? data.groupsForBot(botId) : [dmGroupName(botId)])

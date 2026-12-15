@@ -43,7 +43,7 @@ function storeWidth(width) {
   try { window.localStorage?.setItem(WIDTH_KEY, String(width)) } catch { /* private window */ }
 }
 
-export function BotPanel({ pane, leaving, covered, roster, actions, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
+export function BotPanel({ pane, leaving, covered, roster, actions, workspace, useSessions, useSessionStatus, useActivity, useWork, useBrowserTabs, useBrowserPages, useBrowserHolds, useComputer }) {
   const root = useRef(null)
   useInert(root, covered)
   const useTabs = useBrowserTabs ?? useEmptyTabs
@@ -95,13 +95,17 @@ export function BotPanel({ pane, leaving, covered, roster, actions, useSessions,
       'aria-label': 'Resize panel', tabIndex: 0,
       onPointerDown: beginDrag,
     }),
-    h('div', { className: 'bt-panel-view bt-panel-details' },
+    pane.view === 'workspace' && workspace && typeof workspace.render === 'function'
+      ? h('div', { className: 'bt-panel-view bt-panel-workspace', 'data-workspace-view': '' },
+          workspace.render(workspace.active, true))
+      : h('div', { className: 'bt-panel-view bt-panel-details' },
       h(DetailsDrawer, {
                 sessionId: pane.id, startTab: pane.tab, startRenaming: pane.renaming, hasStrip: true,
         extraMenuItems: [], onSelectSideApp: null,
         roster, actions, useSessions, useSessionStatus, useActivity, useWork,
         useBrowserTabs: useTabs, useBrowserPages: usePages, useBrowserHolds: useHolds, useComputer,
-      })))
+      }))
+    )
 }
 
 // Kept for the shells and the resize cursor rule that lived in BROWSER_CSS.

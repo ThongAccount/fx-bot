@@ -94,7 +94,7 @@ test('delete-bot removes the bot, its memberships, notes and sessions, and bumps
   assert.equal(data.getSessionId('main', 'coder'), null)
   assert.deepEqual(data.searchMemories({ bot: 'coder' }), [])
   const state = await compat.rpc('state', {})
-  assert.deepEqual(state.bots.map((bot) => bot.id), ['chief'])
+  assert.deepEqual(state.bots.map((bot) => bot.id), ['bot:chief'])
 })
 
 test('delete-bot refuses a bot with a running turn, with a clear code', async (t) => {
@@ -132,13 +132,13 @@ test('duplicate-bot copies name with a suffix, instructions and model, with no m
   const before = compat.revision()
   const copy = await compat.rpc('duplicate-bot', { id: 'coder' })
   assert.equal(compat.revision(), before + 1)
-  assert.equal(copy.id, 'coder-copy')
+  assert.equal(copy.id, 'bot:coder-copy')
   assert.equal(copy.instructions, 'You are coder.')
   assert.equal(copy.model, 'deepseek-chat')
   assert.deepEqual(data.groupsForBot('coder-copy'), [])
   assert.deepEqual(data.searchMemories({ bot: 'coder-copy' }), [])
   const again = await compat.rpc('duplicate-bot', { id: 'coder' })
-  assert.equal(again.id, 'coder-copy-2')
+  assert.equal(again.id, 'bot:coder-copy-2')
 })
 
 test('duplicate-bot refuses an unknown bot', async (t) => {
@@ -152,12 +152,12 @@ test('set-main marks the bot as the main bot shown in state', async (t) => {
   assert.equal(await compat.rpc('set-main', { id: 'coder' }), true)
   assert.equal(compat.revision(), before + 1)
   let state = await compat.rpc('state', {})
-  assert.equal(state.mainBotId, 'coder')
-  assert.deepEqual(state.mainBotIds, ['coder'])
+  assert.equal(state.mainBotId, 'bot:coder')
+  assert.deepEqual(state.mainBotIds, ['bot:coder'])
   assert.equal(await compat.rpc('set-main', { id: 'chief' }), true)
   state = await compat.rpc('state', {})
-  assert.equal(state.mainBotId, 'chief')
-  assert.deepEqual(state.mainBotIds, ['chief'])
+  assert.equal(state.mainBotId, 'bot:chief')
+  assert.deepEqual(state.mainBotIds, ['bot:chief'])
 })
 
 test('set-main refuses an unknown bot', async (t) => {
@@ -187,7 +187,7 @@ test('delete-room removes the group, its messages and its tool calls, and bumps 
   assert.equal(data.getGroup('side'), null)
   assert.deepEqual(data.toolCallsSince('side', null), [])
   const state = await compat.rpc('state', {})
-  assert.deepEqual(state.rooms.map((room) => room.id), ['main'])
+  assert.deepEqual(state.rooms.map((room) => room.id), ['room:main'])
 })
 
 test('delete-room refuses to delete the last group', async (t) => {

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -61,13 +61,13 @@ test('state returns the bots and groups in the shape the window reads', async ()
   try {
     const state = await compat.rpc('state', {})
     assert.equal(state.ready, true)
-    assert.deepEqual(state.bots.map((bot) => bot.id), ['chief', 'coder'])
+    assert.deepEqual(state.bots.map((bot) => bot.id), ['bot:chief', 'bot:coder'])
     assert.equal(state.bots[0].sessionId, 'dm:chief')
     assert.equal(state.bots[0].model, state.bots[0].model)
     assert.equal(state.rooms.length, 1)
-    assert.equal(state.rooms[0].id, 'main')
+    assert.equal(state.rooms[0].id, 'room:main')
     assert.equal(state.rooms[0].sessionId, 'room:main')
-    assert.deepEqual(state.rooms[0].members, ['chief', 'coder'])
+    assert.deepEqual(state.rooms[0].members, ['bot:chief', 'bot:coder'])
     assert.equal(state.rooms[0].mode, 'admin')
   } finally {
     close()
@@ -84,7 +84,7 @@ test('room-chat turns stored rows into user and bot items', async () => {
     assert.equal(page.items[0].kind, 'user')
     assert.equal(page.items[0].text, 'Hi both')
     assert.equal(page.items[1].kind, 'bot')
-    assert.equal(page.items[1].botId, 'chief')
+    assert.equal(page.items[1].botId, 'bot:chief')
     assert.equal(page.items[1].name, 'chief')
     assert.match(page.items[1].color, /^#[0-9a-f]{6}$/)
     assert.equal(page.tip.sessionId, 'room:main')
@@ -162,7 +162,7 @@ test('the bot channel answers HTTP with ok, and a bad endpoint with a code', asy
       assert.equal(state.status, 200)
       const body = await state.json()
       assert.equal(body.ok, true)
-      assert.equal(body.value.rooms[0].id, 'main')
+      assert.equal(body.value.rooms[0].id, 'room:main')
 
       const bad = await fetch(`${base}/api/bot`, {
         method: 'POST',
@@ -265,7 +265,7 @@ test('create-bot, update-bot, create-room and update-room serve the window', asy
   const { data, compat, close } = setup()
   try {
     const bot = await compat.rpc('create-bot', { name: 'planner', instructions: 'Plan small steps.' })
-    assert.equal(bot.id, 'planner')
+    assert.equal(bot.id, 'bot:planner')
     assert.equal(bot.sessionId, 'dm:planner')
     assert.equal(data.getBot('planner').instructions, 'Plan small steps.')
     assert.equal(bot.ownModel, null, 'an empty model follows FX_MODEL')
@@ -276,25 +276,92 @@ test('create-bot, update-bot, create-room and update-room serve the window', asy
     })
     await assert.rejects(() => compat.rpc('create-bot', { name: ' ' }), /must not be empty/)
     const renamed = await compat.rpc('update-bot', { id: 'planner', name: 'scout', model: 'small-model' })
-    assert.equal(renamed.id, 'scout')
+    assert.equal(renamed.id, 'bot:scout')
     assert.equal(renamed.ownModel, 'small-model')
     assert.equal(data.getBot('planner'), null)
     const room = await compat.rpc('create-room', { members: ['scout', 'coder'], admin: 'scout' })
-    assert.equal(room.admin, 'scout')
-    assert.deepEqual(room.members, ['scout', 'coder'])
+    assert.equal(room.admin, 'bot:scout')
+    assert.deepEqual(room.members, ['bot:scout', 'bot:coder'])
     assert.equal(room.mode, 'admin')
-    assert.equal(room.id, 'scout-group', 'a derived name avoids the bot name')
+    assert.equal(room.id, 'room:scout-group', 'a derived name avoids the bot name')
     const again = await compat.rpc('create-room', { members: ['scout'], admin: 'scout' })
-    assert.equal(again.id, 'scout-group-2', 'a derived name that is taken takes the next counter')
+    assert.equal(again.id, 'room:scout-group-2', 'a derived name that is taken takes the next counter')
     const edited = await compat.rpc('update-room', { id: room.id, name: 'build', admin: 'coder' })
-    assert.equal(edited.id, 'build')
-    assert.equal(edited.admin, 'coder')
+    assert.equal(edited.id, 'room:build')
+    assert.equal(edited.admin, 'bot:coder')
     const chained = await compat.rpc('update-room', { id: 'build', mode: 'chain' })
     assert.equal(chained.mode, 'chain')
     assert.equal(data.getGroup('build').replyMode, 'chain')
     const removed = await compat.rpc('update-room', { id: 'build', remove: ['scout'] })
-    assert.deepEqual(removed.members, ['coder'])
+    assert.deepEqual(removed.members, ['bot:coder'])
   } finally {
     close()
+  }
+})
+
+test('renaming a bot or group moves the window id; the old id stops working, a plain name still works', async () => {
+  const { data, compat, close } = setup()
+  try {
+    const renamedBot = await compat.rpc('update-bot', { id: 'bot:chief', name: 'boss' })
+    assert.equal(renamedBot.id, 'bot:boss')
+    await assert.rejects(() => compat.rpc('update-bot', { id: 'bot:chief', name: 'other' }), /no such bot "chief"/)
+    const renamedRoom = await compat.rpc('update-room', { id: 'room:main', name: 'crew' })
+    assert.equal(renamedRoom.id, 'room:crew')
+    // Legacy plain names still decode for set-main.
+    assert.equal(await compat.rpc('set-main', { id: 'coder', main: true }), true)
+    const state = await compat.rpc('state', {})
+    assert.deepEqual(state.bots.map((bot) => bot.id), ['bot:boss', 'bot:coder'])
+    assert.equal(state.mainBotId, 'bot:coder')
+    assert.deepEqual(state.rooms.map((room) => room.id), ['room:crew'])
+    assert.equal(data.getBot('boss').name, 'boss')
+  } finally {
+    close()
+  }
+})
+
+test('workspace-list and workspace-read serve text, an image and a refusal for a big or outside file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fx-workspace-'))
+  const data = openData({ file: join(dir, 'bot.db') })
+  data.createBot({ name: 'chief', instructions: 'You are chief.', model: null })
+  const workspaceDir = join(dir, 'workspace')
+  mkdirSync(join(workspaceDir, 'uploads'), { recursive: true })
+  writeFileSync(join(workspaceDir, 'uploads', 'note.txt'), 'hello workspace\n')
+  writeFileSync(join(workspaceDir, 'uploads', 'dot.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  writeFileSync(join(workspaceDir, 'uploads', 'big.txt'), 'x'.repeat(256 * 1024 + 1))
+  writeFileSync(join(dir, 'outside.txt'), 'secret\n')
+  const compat = createCompat({ data, run: async function* () {}, workspaceDir })
+  try {
+    const list = await compat.rpc('workspace-list', { sessionId: 'dm:chief', path: 'uploads' })
+    assert.deepEqual(list.entries.map((entry) => entry.path), ['uploads/big.txt', 'uploads/dot.png', 'uploads/note.txt'])
+    assert.equal(list.root, workspaceDir)
+    assert.equal(list.rootName, 'workspace')
+    assert.equal(list.roots[0].primary, true)
+
+    const text = await compat.rpc('workspace-read', { sessionId: 'dm:chief', path: 'uploads/note.txt' })
+    assert.equal(text.kind, 'text')
+    assert.equal(text.text, 'hello workspace\n')
+    assert.equal(text.path, 'uploads/note.txt')
+
+    const image = await compat.rpc('workspace-read', { sessionId: 'dm:chief', path: 'uploads/dot.png' })
+    assert.equal(image.kind, 'image')
+    assert.equal(image.mime, 'image/png')
+    assert.equal(Buffer.from(image.base64, 'base64')[0], 0x89)
+
+    const big = await compat.rpc('workspace-read', { sessionId: 'dm:chief', path: 'uploads/big.txt' })
+    assert.equal(big.kind, 'too-large')
+    assert.equal(big.maxBytes, 256 * 1024)
+
+    await assert.rejects(
+      () => compat.rpc('workspace-read', { sessionId: 'dm:chief', path: '../outside.txt' }),
+      /Path is outside the active workspace/,
+    )
+    await assert.rejects(
+      () => compat.rpc('workspace-list', { sessionId: 'dm:chief', path: '../' }),
+      /Path is outside the active workspace/,
+    )
+  } finally {
+    compat.close()
+    data.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })

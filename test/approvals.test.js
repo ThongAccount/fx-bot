@@ -138,8 +138,8 @@ test('the window state carries pending approvals, and approval-answer decides on
   const state = await compat.rpc('state', {})
   assert.equal(state.work.approvals.length, 1)
   assert.equal(state.work.approvals[0].id, pending.id)
-  assert.equal(state.work.approvals[0].roomId, 'main')
-  assert.equal(state.work.approvals[0].botId, 'chief')
+  assert.equal(state.work.approvals[0].roomId, 'room:main')
+  assert.equal(state.work.approvals[0].botId, 'bot:chief')
   assert.match(state.work.approvals[0].detail.text, /notes\.txt/)
 
   assert.equal(await compat.rpc('approval-answer', { id: pending.id, choice: 'allow' }), true)

@@ -6,7 +6,7 @@ import { approvalText } from './approvals.js'
 import { lastRequest, logDeltaSummary, logEvent, logNoToolCall, toolInputMark } from './debug.js'
 import { isName } from './names.js'
 import { defaultInstructions } from './data.js'
-import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listPermissions, listSchedules, removeMember, setAdmin, setMode, setPermission } from './manage.js'
+import { addMember, deleteBotPlan, deleteGroupPlan, duplicateBot, listPermissions, listSchedules, removeMember, setAdmin, setMainBot, setMode, setPermission } from './manage.js'
 import { askLine, isYes, replyTargets } from './reply.js'
 import { resolvedModel, sessionOptionsFor } from './team.js'
 import { replyPrompt, runTurn } from './turn.js'
@@ -51,6 +51,7 @@ function usage() {
   out('  :remove <group> <bot>     remove a bot from a group')
   out('  :mode <group> admin|all|chain   change the group reply mode')
   out('  :admin <group> <bot>      make a member the group admin')
+  out('  :main <bot>               make a bot the main bot')
   out('  :rmbot <bot>              delete a bot, after yes')
   out('  :rmgroup <group>          delete a group, after yes')
   out('  :schedules                list stored schedules (nothing fires them yet)')
@@ -454,6 +455,15 @@ async function handle(line) {
         return
       }
       out(setAdmin(data, group, bot))
+      break
+    }
+    case ':main': {
+      const bot = rest[0]
+      if (!bot) {
+        out('Usage: :main <bot>')
+        return
+      }
+      out(setMainBot(data, bot))
       break
     }
     case ':dupbot': {

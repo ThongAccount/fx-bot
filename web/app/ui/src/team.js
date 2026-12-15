@@ -202,6 +202,7 @@ export function createTeam({ onPluginsChange } = {}) {
     }
     return call(endpoint, payload, signal)
   }
+  let pullPrev = null
   const { pull, reset: resetPull } = createTeamPull({
     call: pullCall,
     store,
@@ -214,7 +215,8 @@ export function createTeam({ onPluginsChange } = {}) {
     onChatsRemoved: (gone) => {
       pruneRemovedChatDrafts(gone, questionDrafts)
     },
-    onHydrated: (indexed) => {
+    onHydrated: (indexed, latest) => {
+      pullPrev = latest ?? pullPrev
       classic.onHydrated(indexed)
       // Follow a Bot or group chat onto its new segment when context rolls over or moves to background.
       // On first load in Bot mode, land on the chosen chat in the same tick as `roster.set` so the
@@ -222,17 +224,35 @@ export function createTeam({ onPluginsChange } = {}) {
       const open = shown.getSnapshot()
       const remembered = restoreSession
       restoreSession = null
+      // A rename changes the subject's prefixed id (and its session id), so the
+      // open view and the panel, which still hold the old id, no longer resolve.
+      // Re-point both to the one subject that is new in this pull.
+      const prevBotsList = pullPrev?.bots ?? []
+      const prevRoomsList = pullPrev?.rooms ?? []
+      const renamedSubject =
+        indexed.bots.find(bot => prevBotsList.length > 0 && prevBotsList.every(prev => prev.id !== bot.id && prev.name !== bot.name))
+        ?? indexed.rooms.find(room => prevRoomsList.length > 0 && prevRoomsList.every(prev => prev.id !== room.id && prev.name !== room.name))
+        ?? null
       if (open) {
         const target = indexed.byId[open] ?? indexed.roomsById[open]
-        const nextPart = target ? currentPart(target) : open
+        const nextPart = target ? currentPart(target) : (renamedSubject ? currentPart(renamedSubject) : open)
         if (nextPart && nextPart !== open) show(nextPart)
       } else if (surface.getSnapshot().mode === 'agent') {
-        const latest = classic.initialLandingSession(indexed, remembered)
-        if (latest) show(latest)
+        const landed = classic.initialLandingSession(indexed, remembered)
+        if (landed) show(landed)
       } else {
         const target = (remembered ? (indexed.byId[remembered] ?? indexed.roomsById[remembered])?.id : undefined)
           ?? indexed.mainBotId ?? indexed.bots?.[0]?.id
         if (target) show(partFor(target))
+      }
+      if (renamedSubject) {
+        const nextId = currentPart(renamedSubject)
+        if (open && nextId !== open && !(indexed.byId[open] ?? indexed.roomsById[open])) show(nextId)
+        ui.set(state => {
+          if (state.details === null) return state
+          if ((indexed.byId[state.details] ?? indexed.roomsById[state.details]) !== undefined) return state
+          return { ...state, details: renamedSubject.id, renaming: false }
+        })
       }
       pruneSessions(indexed)
     },

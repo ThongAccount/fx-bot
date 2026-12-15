@@ -771,7 +771,9 @@ export const Transcript = memo(function Transcript({
   // The running turn for this chat, from `state.turns`: a room's own id,
   // or `dm-<bot>` for a bot's own chat (the group the compat layer stored
   // the turn under). The status under the user's message reads it.
-  const turnGroup = room?.id ?? (bot?.id ? `dm-${bot.id}` : null)
+  const plainBotId = typeof bot?.id === 'string' && bot.id.startsWith('bot:') ? bot.id.slice(4) : bot?.id
+  const plainRoomId = typeof room?.id === 'string' && room.id.startsWith('room:') ? room.id.slice(5) : room?.id
+  const turnGroup = plainRoomId ?? (plainBotId ? `dm-${plainBotId}` : null)
   const activeTurn = useWork(work => (turnGroup ? work?.turns?.[turnGroup] : undefined))
 
   const earlierTopRef = useRef(null)

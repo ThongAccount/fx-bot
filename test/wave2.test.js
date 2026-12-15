@@ -138,7 +138,7 @@ test('earlier for a bot chat uses bot items', async (t) => {
   data.appendMessage('dm-coder', 'coder', 'hi there', 't1')
   const page = await compat.rpc('earlier', { sessionId: 'dm:coder', cursor: null })
   assert.equal(page.items[0].kind, 'bot')
-  assert.equal(page.items[0].botId, 'coder')
+  assert.equal(page.items[0].botId, 'bot:coder')
 })
 
 test('earlier refuses an unknown session', async (t) => {
@@ -223,7 +223,7 @@ test('schedule-create stores a row and schedules lists it', async (t) => {
   const view = await compat.rpc('schedule-create', { target: 'coder', title: 'Brief', prompt: 'Write the brief', when: { kind: 'daily', time: '09:00', timeZone: 'UTC' } })
   assert.ok(compat.revision() > before)
   assert.equal(view.tasks.length, 1)
-  assert.equal(view.tasks[0].botId, 'coder')
+  assert.equal(view.tasks[0].botId, 'bot:coder')
   assert.equal(view.tasks[0].kind, 'daily')
   assert.equal(view.tasks[0].status, 'active')
   assert.equal(view.tasks[0].prompt, 'Write the brief')

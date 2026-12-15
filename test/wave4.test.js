@@ -119,9 +119,9 @@ test('exchange reads both bots rows from shared groups; exchange-text reads one 
 
   const entries = await compat.rpc('exchange', { a: 'chief', b: 'coder' })
   assert.equal(entries.length, 2)
-  assert.equal(entries[0].from, 'chief')
-  assert.equal(entries[0].to, 'coder')
-  assert.equal(entries[1].from, 'coder')
+  assert.equal(entries[0].from, 'bot:chief')
+  assert.equal(entries[0].to, 'bot:coder')
+  assert.equal(entries[1].from, 'bot:coder')
 
   const whole = await compat.rpc('exchange-text', { id: entries[0].id, a: 'chief', b: 'coder' })
   assert.equal(whole.text, 'chief said this')
