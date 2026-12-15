@@ -15,7 +15,7 @@ import { PANEL_LINGER_MS } from './panel-linger.js'
 import { BotPanel } from './bot-panel.js'
 import { frameLayout, FALLBACK_SIDEBAR_WIDTH } from './frame-layout.js'
 import { MemoryDialog } from './memory-panel.js'
-import { SettingsDialog } from './settings-panel.js'
+import { SettingsDialog } from './settings-entry.js'
 import { reducedMotion, useLinger } from './motion.js'
 import { OpeningCover, openingModel } from './opening.js'
 import { OverlayBoundary } from './overlay-boundary.js'
@@ -265,9 +265,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     }, createPortal(h(ContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, useSessions, leaving: menuLeaving }), document.body)) : null,
     settings ? h(OverlayBoundary, {
       name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
-      reset: 'settings',
+      reset: `${settings.page}:${settings.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(h(SettingsDialog, { actions, leaving: settingsLeaving }), document.body)) : null,
+    }, createPortal(h(SettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving }), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

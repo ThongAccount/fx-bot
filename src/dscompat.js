@@ -2232,6 +2232,52 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
         return { result: { outcome: 'error', error: 'scheduled tasks do not run yet', durationMs: 0 } }
       case 'settings-view':
         return settings ?? settingsView({ workDir: workspaceDir })
+      case 'providers': {
+        // The reference Models page reads one provider list. fx-bot has one
+        // model source: the OPENAI_API_KEY and the model the bots resolve to
+        // (their own model, FX_MODEL, else deepseek-chat). Show that one
+        // provider with its real models and key presence; no key is written
+        // here and no provider can be added, so the page's add/save calls
+        // still fail with the honest "does not serve" error.
+        const view = settings ?? settingsView({ workDir: workspaceDir })
+        const names = new Set()
+        for (const bot of data.listBots()) {
+          const name = resolvedModel(bot)
+          if (name) names.add(name)
+        }
+        if (view.defaultModel) names.add(view.defaultModel)
+        const hasKey = typeof process.env.OPENAI_API_KEY === 'string' && process.env.OPENAI_API_KEY.trim() !== ''
+        return {
+          available: true,
+          addable: [],
+          protocols: [],
+          providers: [{
+            id: 'fx-bot',
+            name: 'fx-bot',
+            models: [...names].map((name) => ({ id: name, name })),
+            key: { configured: hasKey, writable: false },
+            auth: 'api-key',
+            custom: false,
+            preset: true,
+          }],
+        }
+      }
+      case 'models': {
+        const view = settings ?? settingsView({ workDir: workspaceDir })
+        const byRef = new Map()
+        const add = (ref) => {
+          if (ref && !byRef.has(ref)) byRef.set(ref, { ref, label: ref, name: ref })
+        }
+        for (const bot of data.listBots()) add(resolvedModel(bot))
+        add(view.defaultModel)
+        return { models: [...byRef.values()] }
+      }
+      case 'folders': {
+        // The reference folder picker reads a folder list. fx-bot works in
+        // one workspace folder, so list that folder only.
+        const view = settings ?? settingsView({ workDir: workspaceDir })
+        return { folders: [{ path: view.workspaceDir, name: 'Workspace', current: true }] }
+      }
       case 'memory-view':
         return memoryView(body)
       case 'memory-ask':

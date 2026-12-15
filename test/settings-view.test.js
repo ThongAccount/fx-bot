@@ -91,3 +91,46 @@ test('settings-view endpoint serves the injected view unchanged', async (t) => {
   assert.equal(fallback.appVersion, '0.0.1')
   assert.equal(fallback.libfxVersion, '0.0.20')
 })
+
+test('reference Settings endpoints serve fx-bot models, provider and folder', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fx-settings-ref-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const data = openData({ file: join(dir, 'bot.db') })
+  t.after(() => data.close())
+  data.createBot({ name: 'alpha', instructions: 'x', model: 'alpha-model' })
+  data.createBot({ name: 'beta', instructions: 'x', model: null })
+  const compat = createCompat({ data, run: async function* () {}, workspaceDir: '/tmp/ws-ref' })
+  t.after(() => compat.close())
+
+  const savedKey = process.env.OPENAI_API_KEY
+  const savedModel = process.env.FX_MODEL
+  t.after(() => {
+    if (savedKey === undefined) delete process.env.OPENAI_API_KEY
+    else process.env.OPENAI_API_KEY = savedKey
+    if (savedModel === undefined) delete process.env.FX_MODEL
+    else process.env.FX_MODEL = savedModel
+  })
+  delete process.env.OPENAI_API_KEY
+  process.env.FX_MODEL = 'env-model'
+
+  const providers = await compat.rpc('providers', {})
+  assert.equal(providers.available, true)
+  assert.deepEqual(providers.addable, [])
+  assert.equal(providers.providers.length, 1)
+  assert.equal(providers.providers[0].id, 'fx-bot')
+  assert.deepEqual(providers.providers[0].models.map((m) => m.id).sort(), ['alpha-model', 'env-model'])
+  assert.equal(providers.providers[0].key.configured, false)
+
+  process.env.OPENAI_API_KEY = 'sk-test'
+  const withKey = await compat.rpc('providers', {})
+  assert.equal(withKey.providers[0].key.configured, true)
+  assert.equal(withKey.providers[0].key.writable, false)
+
+  const models = await compat.rpc('models', {})
+  assert.deepEqual(models.models.map((m) => m.ref).sort(), ['alpha-model', 'env-model'])
+
+  const folders = await compat.rpc('folders', {})
+  assert.equal(folders.folders.length, 1)
+  assert.equal(folders.folders[0].current, true)
+  assert.ok(folders.folders[0].path.endsWith('ws-ref') || folders.folders[0].path === '/tmp/ws-ref')
+})

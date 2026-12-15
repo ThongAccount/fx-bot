@@ -36,7 +36,7 @@ const EAGER_CSS_SPECS = [
   ['folder-menu.js', ['FOLDER_CSS']],
   ['permission-picker.js', ['PERMISSION_CSS']],
   ['bot-settings.js', ['BOT_SETTINGS_CSS']],
-  ['settings-panel.js', ['SETTINGS_CSS']],
+  ['settings-shell.js', ['SETTINGS_SHELL_CSS']],
   ['agent-cards.js', ['AGENT_CARDS_CSS']],
   ['agent-preset-menu.js', ['AGENT_PRESET_CSS']],
   ['avatar-library.js', ['AVATAR_LIBRARY_CSS']],

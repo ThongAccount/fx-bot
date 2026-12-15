@@ -92,9 +92,9 @@ const LazyMemoryDialog = lazyOverlay(
   /\/memory-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const LazySettingsDialog = lazyOverlay(
-  () => import('../../../ds-bot/src/client/settings-panel.js'),
+  () => import('../../../ds-bot/src/client/settings.js'),
   'SettingsDialog',
-  /\/settings-panel(?:-[^/?#]+)?\.js(?:$|[?#])/i,
+  /\/settings(?:-[^/?#]+)?\.js(?:$|[?#])/i,
 )
 const LazyTelemetryNotice = lazyOverlay(
   () => import('../../../ds-bot/src/client/privacy-page.js'),
@@ -418,9 +418,9 @@ export function Overlays({ useRoster, useUi, useSessions, useSessionStatus, useA
     }, createPortal(wrap(h(LazyContextMenu, { key: `${menu.kind ?? ''}:${menu.id}:${menu.x}:${menu.y}`, menu, roster, actions, useWork, useSessions, leaving: menuLeaving })), document.body)) : null,
 settings ? h(OverlayBoundary, {
       name: 'settings', active: !settingsLeaving, notify: !settingsLeaving,
-      reset: 'settings',
+      reset: `${settings.page}:${settings.id ?? ''}`,
       onDismiss: () => actions.closeSettings?.(), actions,
-    }, createPortal(wrap(h(LazySettingsDialog, { actions, leaving: settingsLeaving })), document.body)) : null,
+    }, createPortal(wrap(h(LazySettingsDialog, { page: settings.page, id: settings.id, roster, actions, useUpdate, dsh, leaving: settingsLeaving })), document.body)) : null,
     owner ? h(OverlayBoundary, {
       name: 'memory', active: !memoryLeaving, notify: !memoryLeaving,
       reset: owner.id,

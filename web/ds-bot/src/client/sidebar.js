@@ -1708,24 +1708,153 @@ function pressesShellShortcut(event, id) {
 const NO_SUBSCRIBE = () => () => {}
 const NO_SNAPSHOT = () => null
 
-// The foot gear opens the fx-bot Settings screen (settings-panel.js): one read-only
-// page behind settings-view. fx-bot has no account, so there is no account menu.
-// `seat` still claims the shell's settings.launcher seat; FooterAccount stands in
-// while no seat exists at all.
-export function AccountLauncher({ seat = true, openSettings: seatOpenSettings, actions: rawActions }) {
-  const openSettings = typeof rawActions?.openSettings === 'function'
-    ? () => rawActions.openSettings('overview')
-    : typeof seatOpenSettings === 'function' ? () => seatOpenSettings('overview') : null
+// The footer avatar opens an account menu above itself, with Bot settings as one
+// entry. Shell panels hidden from the Bot sidebar (plugins, automation) live here too.
+// `seat` is the shell's settings.launcher seat: at priority -10 the whale wins it
+// over a shell account plugin's own launcher (the Desktop's "··· More"), which comes
+// back in Agent mode; FooterAccount stands in while no seat exists at all.
+export function AccountLauncher({ seat = true, settingsOpen, openSettings: seatOpenSettings, roster: rosterProp, hooks, actions: rawActions }) {
+  const actions = rawActions && typeof rawActions.openSettings === 'function'
+    ? rawActions
+    : {
+      ...rawActions,
+      ...(typeof seatOpenSettings === 'function' ? { openSettings: (page) => seatOpenSettings(page) } : {}),
+    }
+  const rosterSource = hooks?.roster
+  const syncedRoster = useSyncExternalStore(
+    rosterSource?.subscribe ?? NO_SUBSCRIBE,
+    rosterSource ? () => rosterSource.getSnapshot() : NO_SNAPSHOT,
+  )
+  const activeRoster = rosterProp ?? syncedRoster
+  const [open, setOpen] = useState(false)
   useLayoutEffect(() => {
-    if (!seat || typeof rawActions?.seatAccount !== 'function') return undefined
-    rawActions.seatAccount(true)
-    return () => rawActions.seatAccount(false)
+    if (!seat) return undefined
+    actions.seatAccount?.(true)
+    return () => actions.seatAccount?.(false)
   }, [seat])
-  if (openSettings === null) return null
-  return h('button', {
-    type: 'button', className: 'bt-account', 'aria-label': t('Settings'), title: t('Settings'),
-    onClick: openSettings,
-  }, h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon)))
+  const [box, setBox] = useState(null)
+  const button = useRef(null)
+  const menuRef = useRef(null)
+  useEffect(() => { if (settingsOpen) setOpen(false) }, [settingsOpen])
+  useEscape(() => { setOpen(false); button.current?.focus() }, open, { priority: ESCAPE_PRIORITY.MENU })
+  useEffect(() => {
+    if (!open) return undefined
+    const onDown = (event) => {
+      if (event.target instanceof Element && (event.target.closest('.bt-account-menu') || button.current?.contains(event.target))) return
+      setOpen(false)
+    }
+    const onKey = (event) => {
+      stepMenuFocus(menuRef.current, event, button.current)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey, true)
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey, true) }
+  }, [open])
+  // The shell's account plugin lends its sign-out operation; the item shows only
+  // when the plugin's entry is there and its account snapshot says signed in. The
+  // entry can arrive after this mounts, so its operations follow the entry.
+  const signIn = actions.signInEntry?.() ?? null
+  const ops = useMemo(() => signIn?.inject?.() ?? {}, [signIn])
+  const accountSource = ops.hooks?.account
+  const account = useSyncExternalStore(accountSource?.subscribe ?? NO_SUBSCRIBE, accountSource ? () => accountSource.getSnapshot() : NO_SNAPSHOT)
+  const signedIn = signIn !== null && typeof ops.signOut === 'function' && account?.view?.status === 'credential-stored'
+  const signedOut = signIn !== null && typeof actions.signIn === 'function' && account?.view?.status === 'signed-out'
+  const accountT = actions.accountT?.() ?? (key => key)
+  const hasCloudAuth = typeof actions.cloudAuthStatus === 'function'
+  const cloudAuth = activeRoster?.cloudAuth ?? null
+  const cloudSignedIn = hasCloudAuth && Boolean(cloudAuth?.signedIn && cloudAuth?.user)
+  const cloudLabel = cloudSignedIn ? (cloudAuth.user.displayName || cloudAuth.user.email || '') : ''
+  const cloudReadOnly = Boolean(activeRoster?.readOnly)
+  const [confirm, setConfirm] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [signOutError, setSignOutError] = useState('')
+  const askCloudSignOut = () => {
+    setSignOutError('')
+    setConfirm('cloud')
+  }
+  const askSignOut = async () => {
+    setSignOutError('')
+    let state = 'none'
+    try {
+      if (await ops.hasRunningAccountTasks?.()) state = 'running'
+    } catch { state = 'unknown' }
+    setConfirm(state)
+  }
+  const cancelSignOut = () => { setConfirm(null); setSignOutError('') }
+  const runSignOut = async () => {
+    setBusy(true)
+    setSignOutError('')
+    try {
+      if (confirm === 'cloud') await actions.cloudAuthSignOut?.()
+      else await ops.signOut()
+      setConfirm(null)
+      setOpen(false)
+    } catch (error) {
+      setSignOutError(String(error?.message ?? error))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const tick = useViewport(open)
+  const anchor = () => {
+    const rect = button.current?.getBoundingClientRect()
+    if (rect) setBox({ left: rect.left, bottom: viewBottom() - rect.top + 5 })
+  }
+  useLayoutEffect(() => { if (open) anchor() }, [open, tick])
+  const toggle = () => { if (!open) anchor(); setOpen(value => !value) }
+  // Closing the menu drops a half-finished sign-out confirm with it.
+  useEffect(() => {
+    if (open) return
+    setConfirm(null)
+    setSignOutError('')
+    setBusy(false)
+  }, [open])
+  const openModels = actions.openModels
+  const groups = [
+    [
+      [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
+      openModels ? [t('Models and API keys'), SlidersIcon, () => openModels()] : null,
+      [t('Connectors'), ConnectorIcon, () => actions.openConnectors()],
+      [t('Scheduled tasks'), ClockIcon, () => (typeof actions.selectPanel === 'function' ? actions.selectPanel('schedules') : actions.openSettings('schedules'))],
+      [t('Settings'), GearIcon, () => actions.openSettings('overview')],
+    ].filter(Boolean),
+    typeof actions.setSurface === 'function' ? [[t('Classic Agent mode'), SwitchIcon, () => actions.setSurface('agent')]] : null,
+  ].filter(Boolean)
+  if (hasCloudAuth) {
+    if (cloudSignedIn) groups.push([[t('Sign out'), SignOutIcon, askCloudSignOut, cloudLabel || undefined, true]])
+    else if (typeof actions.openSettings === 'function') groups.push([[t('Sign in to DS Bot'), SignInIcon, () => actions.openSettings('account')]])
+  } else if (signedIn) {
+    groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
+  } else if (signedOut) {
+    groups.push([[t('Sign in to DeepSeek'), SignInIcon, () => actions.signIn()]])
+  }
+  const confirmLabel = confirm === 'cloud' ? t('Sign out') : accountT('signOut')
+  const confirmText = confirm === 'cloud'
+    ? t('Sign out of your DS Bot account?')
+    : accountT(confirm === 'running' ? 'signOutRunningDescription' : confirm === 'unknown' ? 'signOutUnknownDescription' : 'signOutDescription')
+  return h(Fragment, null,
+    h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
+      h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon))),
+    open && box ? createPortal(h('div', { ref: menuRef, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
+      confirm !== null ? h(Dialog, { variant: 'inline', role: 'alertdialog', label: confirmLabel, className: 'bt-confirm', dismiss: 'none' },
+        h('p', { className: 'bt-confirm-text' }, confirmText),
+        signOutError !== '' ? h('p', { className: 'bt-confirm-error', role: 'alert' }, signOutError) : null,
+        h('div', { className: 'bt-confirm-row' },
+          h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: cancelSignOut }, t('Cancel')),
+          h('button', { type: 'button', className: 'bt-confirm-go', disabled: busy || (confirm === 'cloud' && cloudReadOnly), onClick: () => { void runSignOut() } }, confirmLabel)))
+        : groups.map((group, index) => h(Fragment, { key: index },
+          index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
+          group.map(([label, Icon, run, hint, stay]) => h('button', {
+            key: label, type: 'button', role: 'menuitem',
+            onClick: () => {
+              if (stay !== true) setOpen(false)
+              try {
+                void Promise.resolve(run()).catch(error => actions.reportError?.(error, 'menu'))
+              } catch (error) {
+                actions.reportError?.(error, 'menu')
+              }
+            },
+          }, h(Icon), h('span', { className: 'bt-menu-label' }, label), hint ? h('span', { className: 'bt-menu-hint' }, hint) : null))))), document.body) : null)
 }
 
 // The desktop app keeps its main window hidden until the team interface has drawn
