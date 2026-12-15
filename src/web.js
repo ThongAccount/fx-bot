@@ -15,6 +15,7 @@ import { buildTurnMap, createCompat } from './dscompat.js'
 import { defaultInstructions } from './data.js'
 import { replyTargets } from './reply.js'
 import { resolvedModel } from './team.js'
+import { resolveWebHost, startupLines, WebHostError } from './webhost.js'
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public/', import.meta.url))
 const DIST_DIR = fileURLToPath(new URL('../web/dist/', import.meta.url))
@@ -665,6 +666,9 @@ function ensureDist() {
 }
 
 async function main() {
+  // The listen address first: --host, then FX_WEB_HOST, then loopback. A bad
+  // value fails here with one clear line, before the build and the store.
+  const { host } = resolveWebHost({ argv: process.argv.slice(2), env: process.env })
   ensureDist()
   const [{ data, approvals, getAgent, closeAgents, workDir }, { askTurn }] = await Promise.all([
     import('./agents.js'),
@@ -688,8 +692,10 @@ async function main() {
 
   const asked = Number.parseInt(process.env.FX_WEB_PORT ?? '', 10)
   const port = Number.isInteger(asked) && asked > 0 && asked < 65536 ? asked : 3000
-  const { server } = await startServer(createApp({ data, run, seen, compat }), port, process.env.FX_WEB_HOST || '0.0.0.0')
-  console.log(`fx-bot web on http://localhost:${server.address().port}`)
+  const { server } = await startServer(createApp({ data, run, seen, compat }), port, host)
+  for (const line of startupLines({ address: server.address().address, host, port: server.address().port })) {
+    console.log(line)
+  }
 
   let closing = false
   const shutdown = async () => {
@@ -711,7 +717,9 @@ async function main() {
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
 if (isMain) {
   main().catch((error) => {
-    console.error(`Fatal: ${error?.message ?? error}`)
+    // A bad --host or FX_WEB_HOST is a usage line, not a stack trace.
+    if (error instanceof WebHostError) console.error(`Fatal: ${error.message}`)
+    else console.error(`Fatal: ${error?.message ?? error}`)
     process.exit(1)
   })
 }

@@ -47,6 +47,17 @@ npm run web          # http://localhost:3000
 npm start            # the REPL
 ```
 
+The web window listens on the loopback address by default, so only this
+machine can open it. To use it from another machine on the same network,
+give `--host 0.0.0.0`: `npm run web -- --host 0.0.0.0` or
+`node src/web.js --host 0.0.0.0`. The flag wins over `FX_WEB_HOST` when
+both are given. At start-up the server prints the address it listens on
+and, for `0.0.0.0` or `::`, the LAN address of this machine.
+
+> **Warning:** `--host 0.0.0.0` (and `::`) exposes the UI to the whole
+> local network: anyone on it can open the window and use the bots. Use
+> it only on a network you trust.
+
 | Variable | Needed | Meaning |
 | --- | --- | --- |
 | `FX_MODEL` | yes | Model id the router serves. |
@@ -54,7 +65,7 @@ npm start            # the REPL
 | `OPENAI_API_KEY` | yes | Key for that router. |
 | `FX_HOME` | no | Home folder in place of `~/.fx`. Must be absolute. |
 | `FX_WEB_PORT` | no | Port for the web window. Default `3000`. |
-| `FX_WEB_HOST` | no | Address the server listens on. Default `0.0.0.0`. |
+| `FX_WEB_HOST` | no | Address the server listens on (IPv4, IPv6 or `localhost`). Default `127.0.0.1`. `--host` on the command line wins over it. |
 | `FX_SESSIONS_DIR` | no | Where libfx keeps sessions. Default `<FX_HOME>/sessions`. |
 | `FX_WORK_DIR` | no | The one folder the file tools may touch. Default `<FX_HOME>/bot/workspace`. |
 | `FX_WEB_SKIP_BUILD` | no | Do not build the window on start; serve `web/dist` as it is. |
@@ -153,6 +164,7 @@ src/workdir.js     FX_WORK_DIR and the path guard
 src/net.js         the host guard and the capped GET
 src/agents.js      one agent per bot, created once or on first use
 src/web.js         the HTTP server, the JSON routes, the SSE stream, web/dist
+src/webhost.js     the listen address: --host, then FX_WEB_HOST, then loopback
 src/dscompat.js    the window's channel, on the store and the agents
 src/index.js       the stdin REPL
 public/            the plain page at /simple
