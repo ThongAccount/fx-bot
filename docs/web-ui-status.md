@@ -44,7 +44,7 @@ DeepSeek Harness session, no relay, no cloud account and no usage metering.
 | Scheduled tasks row | bot panel | dead | `schedules` |
 | Goal, todos, stop-work, task board, delegations | group panel | dead | `goal-*`, `bot-stop-task`, `task-*` |
 | Browser and Computer tabs | bot panel | dead | DS Bot's own backends |
-| Settings (one read-only screen) | sidebar foot gear | works | `settings-view` |
+| Settings (reference DS-Bot dialog) | sidebar foot gear menu | opens; pages with a backend show fx-bot data, others show an honest error | `providers`, `models`, `folders`, `usage`, `schedules`, `settings-view` |
 | Account, usage, connectors, schedules, sign-in | sidebar foot | dead (no row is shown) | DS Bot's own account and store |
 | Inbox | sidebar | dead | `chat`, `inbox` |
 | Theme and language pickers | Settings | dead | Settings is gone |
