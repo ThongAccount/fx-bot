@@ -358,10 +358,10 @@ export function LocalAgentsPage({ run, readOnly = false }) {
         h('h3', null, t('Custom agents')),
         editing === 'new' ? null : h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', disabled: readOnly, 'aria-label': t('Add agent'), 'data-tour': 'la-add', onClick: () => { if (!readOnly) { setArmedRemove(null); setEditing('new') } } }, h(PlusIcon), t('Add agent'))),
       h('div', { className: 'bt-set-card' },
-        view.custom.length === 0 && editing !== 'new'
+        (view.custom ?? []).length === 0 && editing !== 'new'
           ? h('div', { className: 'bt-set-row' }, h('span', { className: 'bt-set-hint' }, t('No custom agents yet.')))
           : null,
-        view.custom.map(agent => (editing === agent.id && !readOnly
+        (view.custom ?? []).map(agent => (editing === agent.id && !readOnly
           ? h(AgentForm, { key: agent.id, initial: agent, close: () => setEditing(null), submit: payload => call('local-agent-update', { id: agent.id, ...payload }).then(() => load('local-agents')) })
           : h(CustomAgentRow, {
             key: agent.id,

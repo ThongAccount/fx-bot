@@ -2764,8 +2764,13 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       case 'engine-archived-sessions-unarchive': return { available: true, sessions: [] }
       case 'local-agents': {
         const stored = data.getKv('localAgents', null)
-        if (stored && typeof stored === 'object') return stored
-        return { available: true, detected: [], profiles: [] }
+        if (stored && typeof stored === 'object') {
+          const detected = Array.isArray(stored.detected) ? stored.detected : []
+          const profiles = Array.isArray(stored.profiles) ? stored.profiles : []
+          const custom = Array.isArray(stored.custom) ? stored.custom : []
+          return { available: stored.available !== false, detected, profiles, custom }
+        }
+        return { available: true, detected: [], profiles: [], custom: [] }
       }
       case 'local-agent-accounts': {
         const view = data.getKv('localAgents', null)
@@ -2785,22 +2790,53 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       case 'local-agent-profile-update':
       case 'local-agent-profile-remove':
       case 'local-agent-logout': {
-        const view = data.getKv('localAgents', { detected: [], profiles: [] })
+        const view = data.getKv('localAgents', { detected: [], profiles: [], custom: [] })
         const detected = Array.isArray(view.detected) ? [...view.detected] : []
         const profiles = Array.isArray(view.profiles) ? [...view.profiles] : []
-        if (endpoint === 'local-agent-remove' && body.id) view.profiles = profiles.filter((x) => x.id !== body.id && x.route !== body.id)
-        else if (endpoint === 'local-agent-profile-remove' && body.route) view.profiles = profiles.filter((x) => x.route !== body.route)
-        else if (endpoint === 'local-agent-logout' && body.route) view.profiles = profiles.map((x) => x.route === body.route ? { ...x, signedIn: false } : x)
-        else if (endpoint.endsWith('-add') || endpoint.includes('profile-add')) {
+        const custom = Array.isArray(view.custom) ? [...view.custom] : []
+        if (endpoint === 'local-agent-remove' && body.id) {
+          const at = custom.findIndex((x) => x.id === body.id)
+          if (at !== -1) custom.splice(at, 1)
+          else {
+            const before = profiles.length
+            view.profiles = profiles.filter((x) => x.id !== body.id && x.route !== body.id)
+            if (view.profiles.length === before) throw Object.assign(new Error('Unknown agent'), { code: 'bot/invalid' })
+          }
+        } else if (endpoint === 'local-agent-profile-remove' && body.route) {
+          view.profiles = profiles.filter((x) => x.route !== body.route)
+        } else if (endpoint === 'local-agent-logout' && body.route) {
+          view.profiles = profiles.map((x) => x.route === body.route ? { ...x, signedIn: false } : x)
+        } else if (endpoint === 'local-agent-add') {
+          const name = String(body?.name ?? '').trim().slice(0, 40)
+          const command = String(body?.command ?? '').trim()
+          const args = (Array.isArray(body?.args) ? body.args : String(body?.args ?? '').split(' ')).map((a) => String(a).trim()).filter(Boolean)
+          if (name === '') throw Object.assign(new Error('Name is required'), { code: 'bot/invalid' })
+          if (command === '' || (/\s/.test(command) || !(command.startsWith('/') || command.startsWith('~/') || /^[A-Za-z]:[\\/]/.test(command) || /^[\w.-]+$/.test(command)))) throw Object.assign(new Error('Command must be a program name, an absolute path, or a ~/path'), { code: 'bot/invalid' })
+          if (args.some((a) => a.includes('\0') || /[\r\n]/.test(a))) throw Object.assign(new Error('Arguments must not contain newlines'), { code: 'bot/invalid' })
+          const id = `agent-${Date.now().toString(36)}`
+          custom.push({ id, name, command, args })
+        } else if (endpoint === 'local-agent-update' && body?.id) {
+          const entry = custom.find((x) => x.id === body.id)
+          if (entry === undefined) throw Object.assign(new Error('Unknown agent'), { code: 'bot/invalid' })
+          if (body.name !== undefined) entry.name = String(body.name).trim().slice(0, 40)
+          if (body.command !== undefined) entry.command = String(body.command).trim()
+          if (body.args !== undefined) entry.args = (Array.isArray(body.args) ? body.args : String(body.args).split(' ')).map((a) => String(a).trim()).filter(Boolean)
+        } else if (endpoint.includes('profile-add')) {
           const entry = { route: body.route ?? body.id ?? 'local', ...(body.id ? { id: body.id } : {}), name: body.name ?? body.route ?? 'Local agent', signedIn: false }
-          if (endpoint.includes('profile')) view.profiles = [...profiles, entry]; else view.detected = [...detected, entry]
-        } else if (endpoint.includes('update')) {
+          view.profiles = [...profiles, entry]
+        } else if (endpoint.includes('profile-update')) {
           const id = body.id ?? body.route
           view.profiles = profiles.map((x) => (x.id === id || x.route === id ? { ...x, ...body } : x))
-          view.detected = detected.map((x) => (x.id === id || x.route === id ? { ...x, ...body } : x))
         }
+        view.detected = detected
+        view.profiles = view.profiles ?? profiles
+        view.custom = custom
         data.setKv('localAgents', view)
         bumpRoster()
+        if (endpoint === 'local-agent-add') {
+          const last = custom[custom.length - 1]
+          return { ...last, route: `local-acp-${last.id}` }
+        }
         return view
       }
       case 'local-agent-login-begin': {
