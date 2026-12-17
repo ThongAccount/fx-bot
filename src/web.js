@@ -206,6 +206,7 @@ export function buildLog(data, group, { before = null, limit = DEFAULT_LIMIT } =
         name: call.name,
         args: call.args,
         ok: call.ok,
+        result: call.result ?? null,
         turnId: call.turnId,
         at: call.createdAt,
       })

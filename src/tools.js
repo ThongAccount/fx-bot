@@ -569,14 +569,15 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
     },
   ]
 
-  /** One row per call for the turn context. Never a result, never a file. */
-  function record(name, input, context, ok) {
+  /** One row per call for the turn context. The tool's result is kept so the
+   *  window can show what the call actually did (e.g. a saved note). */
+  function record(name, input, context, ok, result = null) {
     const group = callerGroup(context)
     const bot = callerName(context)
     const turnId = context?.context?.turnId
     if (group === null || bot === 'unknown' || typeof turnId !== 'string' || turnId === '') return
     try {
-      data.addToolCall({ group, bot, turnId, name, args: JSON.stringify(input ?? {}), ok })
+      data.addToolCall({ group, bot, turnId, name, args: JSON.stringify(input ?? {}), ok, result })
     } catch {
       // A log row must never break a tool call.
     }
@@ -589,15 +590,17 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
       ...tool,
       async execute(input, context) {
         let ok = true
+        let result = null
         try {
-          const result = await run(input, context)
+          result = await run(input, context)
           ok = !refusedResult(result)
           return result
         } catch (error) {
           ok = false
           throw error
         } finally {
-          record(tool.name, input, context, ok)
+          const resultText = typeof result === 'string' ? result : (result === null ? null : JSON.stringify(result))
+          record(tool.name, input, context, ok, resultText)
         }
       },
     }
@@ -636,7 +639,7 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
         const group = callerGroup(context)
         const bot = callerName(context)
         if (group === null || bot === 'unknown') {
-          record(tool.name, input, context, false)
+          record(tool.name, input, context, false, JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' }))
           return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' })
         }
         let effect = 'ask'
@@ -649,15 +652,17 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
           return run(input, context)
         }
         if (effect === 'deny') {
-          record(tool.name, input, context, false)
-          return JSON.stringify({
+          const refused = JSON.stringify({
             ok: false,
             error: `the user refused ${tool.name}, so it did not run. Tell the user it was refused.`,
           })
+          record(tool.name, input, context, false, refused)
+          return refused
         }
         if (typeof askApproval !== 'function') {
-          record(tool.name, input, context, false)
-          return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' })
+          const refused = JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first, and no one can be asked here' })
+          record(tool.name, input, context, false, refused)
+          return refused
         }
         let approval = null
         let allowed = false
@@ -670,8 +675,9 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
             args: JSON.stringify(input ?? {}),
           })
         } catch {
-          record(tool.name, input, context, false)
-          return JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first' })
+          const refused = JSON.stringify({ ok: false, error: 'this tool needs the user to say yes first' })
+          record(tool.name, input, context, false, refused)
+          return refused
         }
         onApprovalChanged(approval)
         try {
@@ -681,11 +687,12 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
         }
         onApprovalChanged(approval)
         if (!allowed) {
-          record(tool.name, input, context, false)
-          return JSON.stringify({
+          const refused = JSON.stringify({
             ok: false,
             error: `the user refused ${tool.name}, so it did not run. Tell the user it was refused.`,
           })
+          record(tool.name, input, context, false, refused)
+          return refused
         }
         return run(input, context)
       },

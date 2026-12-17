@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { openData } from '../src/data.js'
-import { createCompat } from '../src/dscompat.js'
+import { createCompat, sessionEvents } from '../src/dscompat.js'
 import { createApp } from '../src/web.js'
 
 /** The vendored window's channel, on a temporary database and a reply stub. */
@@ -361,6 +361,35 @@ test('workspace-list and workspace-read serve text, an image and a refusal for a
     )
   } finally {
     compat.close()
+    data.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('session events forward a tool result so the memory chip can read it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fx-compat-result-'))
+  const data = openData({ file: join(dir, 'bot.db') })
+  try {
+    data.createBot({ name: 'chief', instructions: 'You are chief.', model: null })
+    data.createGroup({ name: 'dm-chief', adminBot: 'chief', replyMode: 'admin' })
+    data.appendMessage('dm-chief', 'you:chief', 'Remember: fx-bot is DS-Bot', 't1')
+    data.appendMessage('dm-chief', 'chief', 'Saved.', 't1')
+    data.addToolCall({
+      group: 'dm-chief',
+      bot: 'chief',
+      turnId: 't1',
+      name: 'remember',
+      args: JSON.stringify({ text: 'fx-bot is DS-Bot' }),
+      ok: true,
+      result: JSON.stringify({ ok: true, message: 'Saved to memory' }),
+    })
+    const events = sessionEvents(data, 'chief').events
+    const resultEvent = events.find((event) => event.type === 'tool/result')
+    assert.ok(resultEvent, 'a tool/result event is emitted')
+    const text = resultEvent.data.message.content[0].text
+    const parsed = JSON.parse(text)
+    assert.equal(parsed.message, 'Saved to memory')
+  } finally {
     data.close()
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

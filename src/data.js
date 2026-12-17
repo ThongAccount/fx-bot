@@ -26,6 +26,7 @@ const MAX_INSTRUCTIONS_BYTES = 60 * 1024
 const MAX_MODEL_CHARS = 200
 const MAX_MEMORY_BYTES = 4 * 1024
 const MAX_TOOL_ARGS_CHARS = 1000
+const MAX_TOOL_RESULT_CHARS = 4000
 const MAX_TASK_TEXT_BYTES = 4 * 1024
 const MAX_SCHEDULE_TEXT_BYTES = 16 * 1024
 /**
@@ -175,6 +176,7 @@ export function openData({ file }) {
       name TEXT NOT NULL,
       args TEXT NOT NULL,
       ok INTEGER NOT NULL,
+      result TEXT,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS tool_calls_by_turn ON group_tool_calls (group_name, turn_id, id);
@@ -328,6 +330,12 @@ export function openData({ file }) {
     db.exec('ALTER TABLE memory_changes ADD COLUMN undone INTEGER NOT NULL DEFAULT 0')
   }
 
+  // Older databases have no tool result: add it in place.
+  const toolCallColumns = db.prepare('PRAGMA table_info(group_tool_calls)').all()
+  if (!toolCallColumns.some((column) => column.name === 'result')) {
+    db.exec('ALTER TABLE group_tool_calls ADD COLUMN result TEXT')
+  }
+
   // Older databases have no pin flag on notes: add it in place.
   const memoryColumns = db.prepare('PRAGMA table_info(memories)').all()
   if (!memoryColumns.some((column) => column.name === 'pinned')) {
@@ -366,20 +374,20 @@ export function openData({ file }) {
   )
   const countMessagesAfter = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE group_name = ? AND id > ?')
   const readToolCallsSince = db.prepare(
-    'SELECT id, bot, turn_id, name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND (? IS NULL OR created_at >= ?) ORDER BY id',
+    'SELECT id, bot, turn_id, name, args, ok, result, created_at FROM group_tool_calls WHERE group_name = ? AND (? IS NULL OR created_at >= ?) ORDER BY id',
   )
   const readTurnMessages = db.prepare(
     "SELECT author, text FROM messages WHERE group_name = ? AND turn_id = ? AND author NOT LIKE 'you:%' ORDER BY id",
   )
 
   const insertToolCall = db.prepare(
-    'INSERT INTO group_tool_calls (group_name, bot, turn_id, name, args, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO group_tool_calls (group_name, bot, turn_id, name, args, ok, result, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   )
   const readToolCallsForTurn = db.prepare(
-    'SELECT bot, name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND turn_id = ? ORDER BY id',
+    'SELECT bot, name, args, ok, result, created_at FROM group_tool_calls WHERE group_name = ? AND turn_id = ? ORDER BY id',
   )
   const readToolCallsForBot = db.prepare(
-    'SELECT name, args, ok, created_at FROM group_tool_calls WHERE group_name = ? AND bot = ? ORDER BY id DESC LIMIT ?',
+    'SELECT name, args, ok, result, created_at FROM group_tool_calls WHERE group_name = ? AND bot = ? ORDER BY id DESC LIMIT ?',
   )
 
   const readBots = db.prepare('SELECT name, instructions, model, is_main, created_at, updated_at FROM bots ORDER BY name')
@@ -691,15 +699,19 @@ export function openData({ file }) {
       return readTurnMessages.all(group, turnId).map((row) => ({ bot: row.author, text: row.text }))
     },
 
-    /** One row per tool call. The arguments are cut at 1000 chars; no result. */
-    addToolCall({ group, bot, turnId = null, name, args, ok }) {
+    /** One row per tool call. The arguments are cut at 1000 chars; the result at 4000. */
+    addToolCall({ group, bot, turnId = null, name, args, ok, result = null }) {
       assertName(group, 'group')
       assertName(bot, 'bot')
       if (typeof name !== 'string' || name === '') throw new Error('name must be a non-empty string')
       const text = typeof args === 'string' ? args : JSON.stringify(args ?? {})
       const cut = text.length > MAX_TOOL_ARGS_CHARS ? text.slice(0, MAX_TOOL_ARGS_CHARS) : text
-      insertToolCall.run(group, bot, turnId ?? null, name, cut, ok ? 1 : 0, stamp())
-      return { group, bot, turnId: turnId ?? null, name, args: cut, ok: ok === true }
+      const resultText = result === null || result === undefined ? null
+        : (typeof result === 'string' ? result : JSON.stringify(result))
+      const resultCut = resultText === null ? null
+        : (resultText.length > MAX_TOOL_RESULT_CHARS ? resultText.slice(0, MAX_TOOL_RESULT_CHARS) : resultText)
+      insertToolCall.run(group, bot, turnId ?? null, name, cut, ok ? 1 : 0, resultCut, stamp())
+      return { group, bot, turnId: turnId ?? null, name, args: cut, ok: ok === true, result: resultCut }
     },
 
     toolCallsForTurn(group, turnId) {
@@ -710,6 +722,7 @@ export function openData({ file }) {
         name: row.name,
         args: row.args,
         ok: row.ok === 1,
+        result: row.result ?? null,
         createdAt: row.created_at,
       }))
     },
@@ -722,6 +735,7 @@ export function openData({ file }) {
         name: row.name,
         args: row.args,
         ok: row.ok === 1,
+        result: row.result ?? null,
         createdAt: row.created_at,
       }))
     },
@@ -768,6 +782,7 @@ export function openData({ file }) {
         name: row.name,
         args: row.args,
         ok: row.ok === 1,
+        result: row.result ?? null,
         createdAt: row.created_at,
       }))
     },

@@ -563,7 +563,7 @@ export function sessionEvents(data, bot, { limit = ITEM_LIMIT } = {}) {
           step: 0,
           message: {
             source: { callId: block.id },
-            content: [{ type: 'text', text: block.call.ok ? 'ok' : 'failed' }],
+            content: [{ type: 'text', text: block.call.result ?? (block.call.ok ? 'ok' : 'failed') }],
             isError: block.call.ok !== true,
           },
         },
@@ -668,7 +668,7 @@ function sessionTurns(data, bot, { beforeSeq = null, maxMessages = SESSION_PAGE 
       eventsForTurn.push({ seq: 0, type: 'assistant/message', time: ms(row.createdAt), data: { turn: turnNo, step: 0, message: { content } } })
     }
     for (const block of callBlocks) {
-      eventsForTurn.push({ seq: 0, type: 'tool/result', time: ms(block.call.createdAt), data: { turn: turnNo, step: 0, message: { source: { callId: block.id }, content: [{ type: 'text', text: block.call.ok ? 'ok' : 'failed' }], isError: block.call.ok !== true } } })
+      eventsForTurn.push({ seq: 0, type: 'tool/result', time: ms(block.call.createdAt), data: { turn: turnNo, step: 0, message: { source: { callId: block.id }, content: [{ type: 'text', text: block.call.result ?? (block.call.ok ? 'ok' : 'failed') }], isError: block.call.ok !== true } } })
     }
     eventsForTurn.push({ seq: 0, type: 'step/end', time: ms(turnRows.at(-1).createdAt), data: { turn: turnNo, step: 0 } })
     eventsForTurn.push({ seq: 0, type: 'turn/end', time: ms(turnRows.at(-1).createdAt), data: { turn: turnNo, reason: { kind: 'completed' } } })

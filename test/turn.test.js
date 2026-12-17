@@ -113,7 +113,9 @@ test('a chain turn gives every bot one turn id, and bot 2 reads bot 1 reply and 
     calls.map((call) => `${call.bot}:${call.name}:${call.ok}`),
     ['chief:read_file:true', 'chief:read_file:false'],
   )
-  assert.equal(JSON.stringify(calls).includes('RESULT ONLY TEXT'), false)
+  // The result is now stored on the call row, but it must still not leak into
+  // the next bot's prompt (checked above).
+  assert.equal(JSON.stringify(calls).includes('RESULT ONLY TEXT'), true)
 })
 
 test('in admin mode, a second post to another bot in the same turn reads the first reply', async (t) => {
@@ -250,7 +252,7 @@ test('a tool call row keeps the name, the cut arguments and ok only', async (t) 
   assert.equal(call.name, 'write_file')
   assert.equal(call.args.length, 1000)
   assert.equal(call.ok, false)
-  assert.equal('result' in call, false)
+  assert.equal(call.result, null)
   assert.equal(data.toolCallsForBot('lab', 'chief').length, 1)
 })
 
