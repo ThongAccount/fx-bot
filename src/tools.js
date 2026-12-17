@@ -524,6 +524,7 @@ export function makeTools({ data, workDir, askApproval = null, onApprovalChanged
           bot,
           group: note.group,
           shared: note.group !== null,
+          message: note.group !== null ? 'Saved to team memory' : 'Saved to memory',
         })
       }),
     },

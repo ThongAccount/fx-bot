@@ -395,3 +395,13 @@ test('recall caps the result at 8 KiB and the limit at 20', async (t) => {
   const capped = JSON.parse(await recall.execute({ limit: 500 }, fakeContext('coder')))
   assert.ok(capped.notes.length <= 20)
 })
+
+test('remember tool result names the save so the memory chip shows it changed', async (t) => {
+  const { byName } = await setup(t)
+  const remember = byName('remember')
+  const saved = JSON.parse(await remember.execute({ text: 'owner is testing fx-bot' }, fakeContext('chief')))
+  assert.equal(saved.ok, true)
+  assert.match(saved.message, /^Saved to/)
+  const shared = JSON.parse(await remember.execute({ text: 'team note', shared: true }, fakeContext('chief')))
+  assert.match(shared.message, /^Saved to/)
+})

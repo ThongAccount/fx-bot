@@ -722,6 +722,22 @@ function GroupEvent({ prefix, room, name, roster, actions }) {
 const MEMORY_SAVED = /^(Saved to|Updated in|Removed from) /
 const MEMORY_ALREADY = /^Already in /
 
+// Tool results are JSON in fx-bot; pull the human-readable summary (or a
+// success marker) out of them so the chip can tell a real save from a no-op.
+function memoryResultText(result) {
+  const raw = String(result ?? '')
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object') {
+      for (const key of ['message', 'text', 'result', 'summary']) {
+        if (typeof parsed[key] === 'string' && parsed[key].trim() !== '') return parsed[key]
+      }
+      if (parsed.ok === true) return 'Saved to memory'
+    }
+  } catch { /* not JSON: an older host's plain text result */ }
+  return raw
+}
+
 // The words the memory tools take for a scope.
 const MEMORY_TEAM = /^(team|团队|共享)$/i
 const MEMORY_OWN = /^(own|me|mine|self|yours?|自己|我)$/i
@@ -759,16 +775,17 @@ function MemoryEvent({ sessionId, scope, tool, result, failed, code, roster, act
       : MEMORY_GROUP.test(named) ? room?.id
         : named === '' ? (room?.id ?? self?.id)
           : other?.id
-  if (!failed && MEMORY_ALREADY.test(result)) {
+  const resultText = memoryResultText(result)
+  if (!failed && MEMORY_ALREADY.test(resultText)) {
     // The entry was there already: a quiet line, and the panel shows it.
     return h('div', { className: 'bt-event' },
       panel === undefined ? h('span', null, h(MemoryIcon), t('Already saved')) : h('button', { type: 'button', onClick: () => actions.openMemory(panel) }, h(MemoryIcon), t('Already saved')))
   }
-  if (!failed && MEMORY_SAVED.test(result)) {
+  if (!failed && MEMORY_SAVED.test(resultText)) {
     if (!target) return h(CellEmpty)
     const label = team ? t('Team memory updated') : target === self ? t('Memory updated') : t("Updated {name}'s memory", { name: target.name })
     return h('div', { className: 'bt-event' },
-      h('button', { type: 'button', title: result, onClick: () => actions.openMemory(target.id) }, h(MemoryIcon), label))
+      h('button', { type: 'button', title: resultText, onClick: () => actions.openMemory(target.id) }, h(MemoryIcon), label))
   }
   // Nothing was saved. The reason is a short line of our own; what the host
   // said stays in the tool record.
