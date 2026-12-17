@@ -2629,7 +2629,11 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
             if (theme === null) delete next[id]
             else {
               if (typeof id !== 'string' || !/^my-[a-z0-9-]{1,28}$/.test(id)) throw fail('bot/invalid', `theme id "${id}" must start with "my-"`)
-              try { next[id] = cleanTheme(theme) } catch (e) { if (e instanceof AppearanceError) throw fail('bot/invalid', e.message); throw e }
+              // A rename may send only the new label; merge with the saved theme.
+              const merged = (next[id] && typeof next[id] === 'object' && !Array.isArray(next[id]))
+                ? { ...next[id], ...theme }
+                : theme
+              try { next[id] = cleanTheme(merged) } catch (e) { if (e instanceof AppearanceError) throw fail('bot/invalid', e.message); throw e }
             }
           }
           if (Object.keys(next).length > 32) throw fail('bot/invalid', 'at most 32 custom themes')
@@ -2671,6 +2675,23 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
           if (value === undefined) { delete prefs[key]; continue }
           prefs[key] = value
         }
+        data.setKv('prefs', prefs)
+        bumpRoster()
+        return prefs
+      }
+      case 'rename-theme':
+      case 'theme-rename':
+      case 'update-theme':
+      case 'theme-update': {
+        const prefs = kvPrefs(data)
+        const bodyObj = body && typeof body === 'object' ? body : {}
+        const id = bodyObj.id ?? bodyObj.themeId ?? bodyObj.theme ?? bodyObj.key
+        const newLabel = bodyObj.label ?? bodyObj.name ?? bodyObj.newName ?? bodyObj.title ?? bodyObj.newLabel
+        if (typeof id !== 'string' || !/^my-[a-z0-9-]{1,28}$/.test(id)) throw fail('bot/invalid', `theme id "${id}" must start with "my-"`)
+        if (!prefs.themes || !Object.hasOwn(prefs.themes, id)) throw fail('bot/not-found', `no such theme "${id}"`)
+        if (typeof newLabel !== 'string' || newLabel.trim() === '') throw fail('bot/invalid', 'a theme needs a name')
+        const merged = { ...prefs.themes[id], label: newLabel.trim() }
+        try { prefs.themes[id] = cleanTheme(merged) } catch (e) { if (e instanceof AppearanceError) throw fail('bot/invalid', e.message); throw e }
         data.setKv('prefs', prefs)
         bumpRoster()
         return prefs

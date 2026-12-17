@@ -39,6 +39,20 @@ test('set-prefs rejects an unknown theme and a bad accent', async (t) => {
   await assert.rejects(compat.rpc('set-prefs', { accent: 'red' }), (e) => e.code === 'bot/invalid')
 })
 
+test('rename-theme renames a custom theme and keeps its colors', async (t) => {
+  const { compat } = setup(t)
+  const id = 'my-theme1'
+  await compat.rpc('set-prefs', { themes: { [id]: { label: 'My theme 1', light: { accent: '#112233', bg: '#ffffff', text: '#000000', sidebar: '#eeeeee', bubble: '#f0f0f0', card: '#ffffff', user: '#112233', userText: '#ffffff' }, dark: { accent: '#112233', bg: '#000000', text: '#ffffff', sidebar: '#111111', bubble: '#222222', card: '#111111', user: '#112233', userText: '#ffffff' }, own: true } } })
+  const prefs = await compat.rpc('rename-theme', { id, label: 'Renamed theme' })
+  assert.equal(prefs.themes[id].label, 'Renamed theme')
+  assert.equal(prefs.themes[id].light.bg, '#ffffff')
+  // partial rename via set-prefs also works
+  const prefs2 = await compat.rpc('set-prefs', { themes: { [id]: { label: 'Partially renamed' } } })
+  assert.equal(prefs2.themes[id].label, 'Partially renamed')
+  assert.equal(prefs2.themes[id].light.bg, '#ffffff')
+  await assert.rejects(compat.rpc('rename-theme', { id: 'my-nope', label: 'x' }), (e) => e.code === 'bot/not-found')
+})
+
 test('background-add returns a 64-hex id and background-picture reads it back', async (t) => {
   const { compat } = setup(t)
   const image = 'data:image/png;base64,iVBORw0KGgo='
