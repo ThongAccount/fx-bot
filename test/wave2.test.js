@@ -290,6 +290,13 @@ test('memory-view for a group lists its shared notes', async (t) => {
   assert.ok(view.entries.some((entry) => entry.text === 'standup is at nine'))
 })
 
+test('a bot private note never shows in a group memory summary', async (t) => {
+  const { compat } = setup(t)
+  const view = await compat.rpc('memory-view', { roomId: 'main' })
+  assert.equal(view.entries.some((entry) => entry.text === 'deploy key is in the vault'), false)
+  assert.equal((view.summary?.text ?? '').includes('deploy key is in the vault'), false)
+})
+
 test('memory-view refuses an unknown bot', async (t) => {
   const { compat } = setup(t)
   await assert.rejects(compat.rpc('memory-view', { botId: 'gone' }), (error) => error.code === 'bot/not-found')

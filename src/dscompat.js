@@ -1539,13 +1539,19 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     let notes
     let scopes
     if (subject.group) {
-      notes = data.memoryNotes({ bot: data.listMembers(subject.group)[0]?.bot ?? '', group: subject.group })
-      // A group view lists every member's shared notes for that group.
+      // A group view reads only the group memory store: notes saved with this
+      // group (group_name = group). A bot's private notes (group null) must
+      // never appear here, even when that bot is a member of the group. Walk
+      // every bot so notes saved by a bot that later left the group are still
+      // found, and dedup by id.
       const seen = new Set()
       const all = []
-      for (const member of data.listMembers(subject.group)) {
-        for (const note of data.memoryNotes({ bot: member.bot, group: subject.group })) {
-          if (!seen.has(note.id)) { seen.add(note.id); all.push(note) }
+      for (const bot of data.listBots()) {
+        for (const note of data.memoryNotes({ bot: bot.name, group: subject.group })) {
+          if (note.group !== subject.group) continue
+          if (seen.has(note.id)) continue
+          seen.add(note.id)
+          all.push(note)
         }
       }
       notes = all.sort((a, b) => b.id - a.id)
@@ -1554,7 +1560,13 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       notes = data.memoryNotes({ bot: subject.bot })
       scopes = ['own', 'team']
     }
-    const entries = notes.map(memoryEntryOf)
+    const entries = notes.map((note) => {
+      const entry = memoryEntryOf(note)
+      // In a group view, shared notes belong to the group scope, not the team
+      // scope used by a bot's own panel.
+      if (subject.group && note.group) entry.scope = 'group'
+      return entry
+    })
       .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true) || b.id - a.id)
     const sizes = { own: 0, team: 0, group: 0 }
     for (const entry of entries) sizes[entry.scope] = (sizes[entry.scope] ?? 0) + entry.text.length
