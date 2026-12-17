@@ -309,6 +309,18 @@ test('memory-ask says so when nothing matches', async (t) => {
   assert.equal(result.reply, 'No note matches that question.')
 })
 
+test('memory-ask updates a note when asked to change it', async (t) => {
+  const { compat, data } = setup(t)
+  data.addMemory({ bot: 'coder', text: 'test three' })
+  const result = await compat.rpc('memory-ask', { botId: 'coder', text: 'Change test three to test four' })
+  assert.equal(result.changes.length, 1)
+  assert.equal(result.changes[0].ok, true)
+  assert.equal(result.changes[0].op, 'edit')
+  assert.equal(result.changes[0].text, 'test four')
+  assert.ok(result.view.entries.some((entry) => entry.text === 'test four'))
+  assert.ok(!result.view.entries.some((entry) => entry.text === 'test three'))
+})
+
 test('other memory endpoints stay refused', async (t) => {
   const { compat } = setup(t)
   await assert.rejects(compat.rpc('memory-forget', { botId: 'coder', scope: 'own', topic: null, text: 'x' }), (error) => error.code === 'bot/not-found')

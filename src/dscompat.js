@@ -1577,11 +1577,111 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
     }
   }
 
+  function stripQuotes(value) {
+    const trimmed = String(value ?? '').trim()
+    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+      return trimmed.slice(1, -1).trim()
+    }
+    return trimmed
+  }
+
+  function findMemoryEntry(entries, phrase) {
+    const needle = stripQuotes(phrase).toLowerCase()
+    if (needle === '') return null
+    let found = entries.find((entry) => String(entry.text ?? '').toLowerCase() === needle)
+    if (found) return found
+    found = entries.find((entry) => String(entry.text ?? '').toLowerCase().includes(needle))
+    return found ?? null
+  }
+
   function memoryAsk(body) {
     const text = typeof body.text === 'string' ? body.text.trim() : ''
     if (text === '') throw fail('bot/invalid', 'question must not be empty')
     const subject = memorySubject(body)
     const view = memoryView(body)
+
+    // "Ask or update" is one box. When the text is a change command, apply it
+    // instead of only searching: change/update/replace/edit, remove/delete/forget,
+    // or add/remember/save. Otherwise fall back to the text search below.
+    const editMatch = text.match(/^(?:change|update|replace|edit)\s+(.+?)\s+(?:to|with|->|=>)\s+(.+)$/i)
+    const removeMatch = text.match(/^(?:remove|delete|forget)\s+(.+)$/i)
+    const addMatch = text.match(/^(?:add|remember|save)\s+(.+)$/i)
+
+    const changes = []
+    const isGroupSubject = subject.group !== null && subject.group !== undefined
+    const botForAdd = isGroupSubject
+      ? (data.listMembers(subject.group)[0]?.bot ?? '')
+      : subject.bot
+
+    if (editMatch) {
+      const oldPhrase = stripQuotes(editMatch[1])
+      const newPhrase = stripQuotes(editMatch[2])
+      if (newPhrase === '') {
+        changes.push({ op: 'edit', scope: 'own', text: '', ok: false, error: 'the new note is empty' })
+      } else {
+        const target = findMemoryEntry(view.entries, oldPhrase)
+        if (!target) {
+          changes.push({ op: 'edit', scope: 'own', text: newPhrase, ok: false, error: 'no matching note' })
+        } else {
+          const group = target.group ?? null
+          const scope = target.scope
+          try {
+            data.deleteMemory(target.id)
+            data.addMemory({ bot: isGroupSubject ? botForAdd : subject.bot, group, text: newPhrase })
+            bumpRoster()
+            changes.push({ op: 'edit', scope, text: newPhrase, ok: true })
+          } catch (failure) {
+            changes.push({ op: 'edit', scope, text: newPhrase, ok: false, error: failure?.message ?? String(failure) })
+          }
+        }
+      }
+      const nextView = memoryView(body)
+      return { reply: '', changes, view: nextView }
+    }
+
+    if (removeMatch) {
+      const phrase = stripQuotes(removeMatch[1])
+      const target = findMemoryEntry(view.entries, phrase)
+      if (!target) {
+        changes.push({ op: 'remove', scope: 'own', text: phrase, ok: false, error: 'no matching note' })
+      } else {
+        try {
+          data.deleteMemory(target.id)
+          bumpRoster()
+          changes.push({ op: 'remove', scope: target.scope, text: target.text, ok: true })
+        } catch (failure) {
+          changes.push({ op: 'remove', scope: target.scope, text: target.text, ok: false, error: failure?.message ?? String(failure) })
+        }
+      }
+      const nextView = memoryView(body)
+      return { reply: '', changes, view: nextView }
+    }
+
+    if (addMatch) {
+      let phrase = stripQuotes(addMatch[1])
+      let group = null
+      let scope = isGroupSubject ? 'group' : 'own'
+      const teamPrefix = phrase.match(/^team[:\s]+(.+)$/i)
+      if (teamPrefix && !isGroupSubject) {
+        group = data.groupsForBot(subject.bot)[0] ?? null
+        scope = group ? 'team' : 'own'
+        phrase = stripQuotes(teamPrefix[1])
+      }
+      if (phrase === '') {
+        changes.push({ op: 'add', scope, text: '', ok: false, error: 'the note is empty' })
+      } else {
+        try {
+          data.addMemory({ bot: botForAdd, group, text: phrase })
+          bumpRoster()
+          changes.push({ op: 'add', scope, text: phrase, ok: true })
+        } catch (failure) {
+          changes.push({ op: 'add', scope, text: phrase, ok: false, error: failure?.message ?? String(failure) })
+        }
+      }
+      const nextView = memoryView(body)
+      return { reply: '', changes, view: nextView }
+    }
+
     const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
     const scored = []
     for (const entry of view.entries) {
@@ -1590,7 +1690,7 @@ export function createCompat({ data, run, onRevision = () => {}, approvals = nul
       for (const word of words) if (hay.includes(word)) score += 1
       if (score > 0) scored.push({ entry, score })
     }
-    scored.sort((a, b) => b.score - a.score || b.entry.id - a.entry.id)
+    scored.sort((a, b) => b.score - a.score || b.entry.id - a.id)
     const hits = scored.slice(0, 5)
     let reply
     if (hits.length === 0) reply = 'No note matches that question.'
