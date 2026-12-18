@@ -328,6 +328,39 @@ test('memory-ask updates a note when asked to change it', async (t) => {
   assert.ok(!result.view.entries.some((entry) => entry.text === 'test three'))
 })
 
+test('memory-ask applies change commands with the model unavailable', async (t) => {
+  // The "Ask or update" box parses change/remove/add commands locally. The model
+  // must never be touched for them, so an unavailable model still applies the edit.
+  const dir = mkdtempSync(join(tmpdir(), 'fx-wave2-nomodel-'))
+  const data = openData({ file: join(dir, 'bot.db') })
+  data.createBot({ name: 'chief', instructions: 'You are chief.' })
+  let modelCalls = 0
+  const run = async function* () { modelCalls += 1; throw new Error('model qwen/qwen4-35b-a3b is unavailable') }
+  const compat = createCompat({ data, run, workspaceDir: dir })
+  t.after(() => { compat.close(); data.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
+
+  // The exact tester sentence: an id with underscores and digits, upper case.
+  const oldText = 'FX_TEST_SECTION5_UNDO_1797438199724'
+  data.addMemory({ bot: 'chief', text: oldText })
+  const result = await compat.rpc('memory-ask', { botId: 'chief', text: `Change ${oldText} to FX_TEST_SECTION5_UPDATED` })
+  assert.equal(result.changes.length, 1)
+  assert.equal(result.changes[0].ok, true)
+  assert.equal(result.changes[0].op, 'edit')
+  assert.equal(result.changes[0].text, 'FX_TEST_SECTION5_UPDATED')
+  assert.ok(result.view.entries.some((entry) => entry.text === 'FX_TEST_SECTION5_UPDATED'))
+  assert.ok(!result.view.entries.some((entry) => entry.text === oldText))
+  assert.ok(data.memoryNotes({ bot: 'chief' }).some((note) => note.text === 'FX_TEST_SECTION5_UPDATED'))
+
+  // Plain words too.
+  data.addMemory({ bot: 'chief', text: 'test three' })
+  const second = await compat.rpc('memory-ask', { botId: 'chief', text: 'Change test three to test four' })
+  assert.equal(second.changes[0].ok, true)
+  assert.equal(second.changes[0].text, 'test four')
+  assert.ok(data.memoryNotes({ bot: 'chief' }).some((note) => note.text === 'test four'))
+
+  assert.equal(modelCalls, 0, 'the command path must not call the model')
+})
+
 test('other memory endpoints stay refused', async (t) => {
   const { compat } = setup(t)
   await assert.rejects(compat.rpc('memory-forget', { botId: 'coder', scope: 'own', topic: null, text: 'x' }), (error) => error.code === 'bot/not-found')
