@@ -64,6 +64,20 @@ function dshHint(dsh, shown) {
 
 const linkProps = href => ({ className: 'bt-soft bt-soft-sm bt-about-link', href, target: '_blank', rel: 'noopener noreferrer' })
 
+// The fx-bot installation rows, built from one `settings-view` value: the libfx
+// version and the data, sessions and workspace folders. Pure, so a test can
+// render it with the real server value. Returns null when there is nothing to show.
+export function installationSection(install, { Section, Row }) {
+  if (!install || typeof install !== 'object') return null
+  const rows = [
+    install.libfxVersion ? h(Row, { label: 'libfx', hint: t('Version {version}', { version: install.libfxVersion }) }) : null,
+    install.dataDir ? h(Row, { label: t('Data folder'), hint: install.dataDir }) : null,
+    install.sessionsDir ? h(Row, { label: t('Sessions folder'), hint: install.sessionsDir }) : null,
+    install.workspaceDir ? h(Row, { label: t('Workspace folder'), hint: install.workspaceDir }) : null,
+  ].filter(Boolean)
+  return rows.length === 0 ? null : h(Section, { key: 'install', title: t('This installation') }, rows)
+}
+
 export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null, onStartTour = null, inlineFeedback = false }) {
   const update = useUpdate(value => value) ?? {}
   const [checking, setChecking] = useState(false)
@@ -71,6 +85,16 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
   useEffect(() => {
     let live = true
     actions.repoStars().then((count) => { if (live && Number.isInteger(count)) setStars(count) }, () => {})
+    return () => { live = false }
+  }, [])
+  // fx-bot serves the same values the old read-only settings screen showed:
+  // the libfx version and the folders. A host without the endpoint just leaves
+  // the section out.
+  const [install, setInstall] = useState(null)
+  useEffect(() => {
+    let live = true
+    if (typeof actions.settingsView !== 'function') return undefined
+    actions.settingsView().then((view) => { if (live) setInstall(view ?? null) }, () => {})
     return () => { live = false }
   }, [])
   // The whale hops when the page opens, after a check, and when an update is in.
@@ -154,6 +178,7 @@ export function AboutPage({ useUpdate, actions, run, Section, Row, Switch = null
             }))
         : null,
       dsh?.current ? h(Row, { label: 'DeepSeek Harness', hint: dshHint(dsh, dshShown) }, dshControl) : null),
+    installationSection(install, { Section, Row }),
     h(Section, { key: 'links', title: t('Links') },
       onStartTour ? h(Row, { label: t('Settings guide') }, h('button', { type: 'button', className: 'bt-soft bt-soft-sm bt-with-icon', onClick: onStartTour }, h(CompassIcon), t('Start'))) : null,
       repo ? h(Row, { label: t('Source code'), hint: repo.replace(/^https:\/\//, '') }, h('a', linkProps(repo), h(GitHubMark), t('Open'))) : null,
