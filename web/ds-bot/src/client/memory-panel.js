@@ -72,6 +72,9 @@ export function MemoryRow({ owner, actions }) {
 }
 
 function ago(at, now) {
+  // A missing or unparseable timestamp must not reach Intl.RelativeTimeFormat:
+  // format(NaN) throws a RangeError, which would take the whole dialog down.
+  if (!Number.isFinite(at)) return null
   const seconds = Math.max(0, Math.round((now - at) / 1000))
   if (seconds < 60) return null
   const format = new Intl.RelativeTimeFormat(dateLocale(), { numeric: 'auto' })
@@ -196,7 +199,8 @@ export function HistoryRow({ row, undo, now }) {
     const timer = setTimeout(() => setConfirming(false), 3000)
     return () => clearTimeout(timer)
   }, [confirming])
-  const when = ago(Date.parse(row.time), now) ?? t('just now')
+  // The server sends `time` as epoch milliseconds; Date.parse is only for string stamps.
+  const when = ago(typeof row.time === 'number' ? row.time : Date.parse(row.time), now) ?? t('just now')
   const meta = [when, row.by === 'user' ? t('by you') : t('by {name}', { name: row.by })].join(' · ')
   const click = async () => {
     if (!confirming) { setConfirming(true); return }
